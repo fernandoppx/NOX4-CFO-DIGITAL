@@ -542,7 +542,6 @@ export const InternalPreviewApp: React.FC<InternalPreviewAppProps> = ({ onExitPr
                 onResetDatabase={() => notifyInterception('Resetar banco')}
                 onImportCSV={() => notifyInterception('Importar CSV')}
                 isPreviewMode={true}
-                billingPreviewData={billingPreviewData}
                 previewMembers={PREVIEW_MEMBERS}
                 previewInvitations={PREVIEW_INVITATIONS}
                 onActionIntercepted={notifyInterception}
