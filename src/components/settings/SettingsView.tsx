@@ -21,7 +21,6 @@ import {
   ArrowRight,
   Sparkles,
   Layers,
-  CreditCard,
 } from 'lucide-react';
 import {
   Company,
@@ -30,8 +29,6 @@ import {
   User,
   CompanyRole,
   CategoryType,
-  Plan,
-  Subscription,
   OrganizationMember,
   OrganizationInvitation,
 } from '../../types';
@@ -54,7 +51,6 @@ const DRE_GROUP_ORDER = [
   'equity',
 ];
 import { TeamManagementTab } from './TeamManagementTab';
-import { PlanAndBillingView } from './PlanAndBillingView';
 import { formatFinancialErrorMessage } from '../../lib/financialErrorMessages';
 
 interface SettingsViewProps {
@@ -65,7 +61,7 @@ interface SettingsViewProps {
   users: User[];
   currentUserRole?: 'owner' | 'finance' | 'system_admin' | string;
   currentUserId?: string;
-  initialSubTab?: 'team' | 'companies' | 'users' | 'categories' | 'import' | 'database' | 'billing';
+  initialSubTab?: 'team' | 'companies' | 'users' | 'categories' | 'import' | 'database';
   onSelectCompany?: (companyId: string) => void;
   onAddCompany: (comp: Omit<Company, 'id' | 'created_at'>) => void;
   onUpdateCompany: (comp: Company) => void;
@@ -82,11 +78,6 @@ interface SettingsViewProps {
   onResetDatabase: () => void;
   onImportCSV: (type: 'revenues' | 'expenses', csvContent: string) => void | Promise<string | void>;
   isPreviewMode?: boolean;
-  billingPreviewData?: {
-    subscription: Subscription;
-    plan: Plan;
-    activeUsersCount: number;
-  };
   previewMembers?: OrganizationMember[];
   previewInvitations?: OrganizationInvitation[];
   onActionIntercepted?: (msg: string) => void;
@@ -117,13 +108,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onResetDatabase,
   onImportCSV,
   isPreviewMode = false,
-  billingPreviewData,
   previewMembers = [],
   previewInvitations = [],
   onActionIntercepted,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
-    'team' | 'companies' | 'users' | 'categories' | 'import' | 'database' | 'billing'
+    'team' | 'companies' | 'users' | 'categories' | 'import' | 'database'
   >(initialSubTab && initialSubTab !== 'team' && initialSubTab !== 'users' ? initialSubTab : 'categories');
 
   const [signingOutAll, setSigningOutAll] = useState(false);
@@ -473,20 +463,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             Segurança & Proteção de Dados
           </button>
-          {currentUserRole === 'owner' && (
-            <button
-              id="tab-btn-billing"
-              onClick={() => setActiveSubTab('billing')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
-                activeSubTab === 'billing'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 bg-slate-50 border border-slate-200'
-              }`}
-            >
-              <CreditCard className="w-3.5 h-3.5" />
-              <span>Plano e Cobrança</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -1106,16 +1082,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             Verificação em duas etapas e histórico de acessos ainda não estão disponíveis.
           </p>
         </div>
-      )}
-
-      {/* Sub-tab 6: Plano e Cobrança (apenas para role owner) */}
-      {activeSubTab === 'billing' && (
-        <PlanAndBillingView
-          activeOrganizationId={currentCompanyId}
-          currentUserRole={currentUserRole}
-          isPreviewMode={isPreviewMode}
-          previewData={billingPreviewData}
-        />
       )}
 
       {/* Edit / Create Company Modal */}
