@@ -91,6 +91,11 @@ export function mapExpenseRow(row: any): Expense {
     is_recurring: Boolean(row.is_recurring),
     is_equity_movement: Boolean(row.is_equity_movement),
     notes: row.notes || undefined,
+    conta_bancaria_id: row.conta_bancaria_id ?? undefined,
+    origem: row.origem ?? undefined,
+    anexo_url: row.anexo_url ?? undefined,
+    criado_por: row.criado_por ?? undefined,
+    hash_deduplicacao: row.hash_deduplicacao ?? undefined,
     created_at: row.created_at,
   };
 }
@@ -211,6 +216,13 @@ function expensePayload(exp: Partial<Expense>, companyId: string) {
     is_recurring: Boolean(exp.is_recurring),
     is_equity_movement: Boolean(exp.is_equity_movement),
     notes: emptyToNull(exp.notes),
+    // Colunas do Assistente de Lançamentos: só entram no payload quando informadas,
+    // para não apagar valores já gravados em edições manuais.
+    ...(exp.conta_bancaria_id !== undefined ? { conta_bancaria_id: exp.conta_bancaria_id || null } : {}),
+    ...(exp.origem !== undefined ? { origem: exp.origem || 'manual' } : {}),
+    ...(exp.anexo_url !== undefined ? { anexo_url: exp.anexo_url || null } : {}),
+    ...(exp.criado_por !== undefined ? { criado_por: exp.criado_por || null } : {}),
+    ...(exp.hash_deduplicacao !== undefined ? { hash_deduplicacao: exp.hash_deduplicacao || null } : {}),
   };
 }
 
