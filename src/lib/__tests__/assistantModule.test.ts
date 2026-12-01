@@ -864,3 +864,35 @@ OFXHEADER:100
     });
   });
 });
+
+describe('provedor Claude (conversão do formato Gemini)', () => {
+  it('converte schema do Gemini em JSON Schema com nullable', async () => {
+    const { geminiSchemaToJsonSchema } = await import('../../server/assistantService');
+    const out = geminiSchemaToJsonSchema({
+      type: 'OBJECT',
+      properties: {
+        reply: { type: 'STRING' },
+        amount: { type: 'NUMBER', nullable: true },
+        items: { type: 'ARRAY', items: { type: 'OBJECT', properties: { idx: { type: 'INTEGER' } }, required: ['idx'] } },
+      },
+      required: ['reply'],
+    });
+    expect(out.type).toBe('object');
+    expect(out.properties.amount.type).toEqual(['number', 'null']);
+    expect(out.properties.items.items.properties.idx.type).toBe('integer');
+    expect(out.required).toEqual(['reply']);
+  });
+
+  it('converte contents (histórico, imagem e PDF) em messages alternadas', async () => {
+    const { geminiContentsToClaudeMessages } = await import('../../server/assistantService');
+    const msgs = geminiContentsToClaudeMessages([
+      { role: 'model', parts: [{ text: 'olá' }] },
+      { role: 'user', parts: [{ text: 'a' }] },
+      { role: 'user', parts: [{ inlineData: { mimeType: 'image/png', data: 'AAA' } }, { inlineData: { mimeType: 'application/pdf', data: 'BBB' } }] },
+      { role: 'model', parts: [{ text: 'ok' }] },
+    ]);
+    expect(msgs.map((m: any) => m.role)).toEqual(['user', 'assistant']);
+    expect(msgs[0].content.map((b: any) => b.type)).toEqual(['text', 'image', 'document']);
+    expect(geminiContentsToClaudeMessages('só texto')).toEqual([{ role: 'user', content: [{ type: 'text', text: 'só texto' }] }]);
+  });
+});
