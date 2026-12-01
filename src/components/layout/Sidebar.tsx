@@ -25,6 +25,7 @@ import {
   X,
   LifeBuoy,
   PieChart,
+  Sparkles,
   MessageCircle,
   ExternalLink,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ import { HELP_CENTER_URL, SUPPORT_WHATSAPP_URL } from '../../lib/support';
 
 export type NavTab =
   | 'dashboard'
+  | 'assistant'
   | 'revenues'
   | 'expenses'
   | 'expense_breakdown'
@@ -110,6 +112,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       title: 'FINANCEIRO',
       items: [
+        { id: 'assistant' as NavTab, label: 'Assistente de Lançamentos', icon: Sparkles, badge: 'Chat' },
         { id: 'revenues' as NavTab, label: 'Receitas', icon: TrendingUp },
         { id: 'expenses' as NavTab, label: 'Despesas', icon: TrendingDown },
         { id: 'expense_breakdown' as NavTab, label: 'Gastos por Categoria', icon: PieChart },

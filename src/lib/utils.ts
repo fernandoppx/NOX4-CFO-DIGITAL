@@ -252,3 +252,51 @@ export function formatPeriodLabel(period?: string | null): string {
   if (!y || isNaN(idx) || idx < 0 || idx > 11) return String(period);
   return `${months[idx]}/${y}`;
 }
+
+// Brazilian CPF / CNPJ Auto-Detect Mask
+export function maskCpfCnpj(value: string | undefined | null): string {
+  if (!value) return '';
+  const digits = value.replace(/\D/g, '').slice(0, 14);
+
+  if (digits.length <= 11) {
+    return digits
+      .replace(/^(\d{3})(\d)/, '$1.$2')
+      .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+      .replace(/^(\d{3})\.(\d{3})\.(\d{3})(\d)/, '$1.$2.$3-$4');
+  }
+
+  return digits
+    .replace(/^(\d{2})(\d)/, '$1.$2')
+    .replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3')
+    .replace(/^(\d{2})\.(\d{3})\.(\d{3})(\d)/, '$1.$2.$3/$4')
+    .replace(/^(\d{2})\.(\d{3})\.(\d{3})\/(\d{4})(\d)/, '$1.$2.$3/$4-$5');
+}
+
+// Brazilian Phone Mask (Auto Landline 10 digits vs Mobile 11 digits)
+export function maskPhone(value: string | undefined | null): string {
+  if (!value) return '';
+  const digits = value.replace(/\D/g, '').slice(0, 11);
+
+  if (digits.length <= 2) {
+    return digits.length > 0 ? `(${digits}` : '';
+  }
+
+  if (digits.length <= 6) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  }
+
+  if (digits.length <= 10) {
+    // Fixo: (00) 0000-0000
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+
+  // Celular: (00) 00000-0000
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+// Extract pure digits for database storage
+export function normalizeDigits(value: string | undefined | null): string {
+  if (!value) return '';
+  return value.replace(/\D/g, '');
+}
+

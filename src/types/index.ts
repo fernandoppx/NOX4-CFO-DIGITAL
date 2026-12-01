@@ -194,6 +194,24 @@ export interface Category {
   active?: boolean;
 }
 
+export type TransactionOrigin =
+  | 'manual'
+  | 'assistente_texto'
+  | 'assistente_comprovante'
+  | 'assistente_extrato'
+  | 'importacao_csv';
+
+export type StandardPaymentMethod =
+  | 'pix'
+  | 'boleto'
+  | 'credit_card'
+  | 'debit_card'
+  | 'wire_transfer'
+  | 'auto_debit'
+  | 'cash'
+  | 'other'
+  | 'unspecified';
+
 export interface Revenue {
   id: string;
   company_id: string;
@@ -218,10 +236,15 @@ export interface Revenue {
   other_deductions?: number;
   net_amount: number;
   status: TransactionStatus;
-  payment_method?: 'pix' | 'boleto' | 'credit_card' | 'wire_transfer' | 'other' | string;
+  payment_method?: StandardPaymentMethod | string;
   is_recurring?: boolean;
   is_financial?: boolean;
   notes?: string;
+  conta_bancaria_id?: string | null;
+  origem?: TransactionOrigin | string;
+  anexo_url?: string | null;
+  criado_por?: string | null;
+  hash_deduplicacao?: string | null;
   created_at: string;
 }
 
@@ -243,10 +266,15 @@ export interface Expense {
   amount: number;
   cost_nature?: 'FIXED' | 'VARIABLE' | 'fixed' | 'variable';
   status: TransactionStatus;
-  payment_method?: 'pix' | 'boleto' | 'credit_card' | 'wire_transfer' | 'debit' | 'other' | string;
+  payment_method?: StandardPaymentMethod | string;
   is_recurring?: boolean;
   is_equity_movement?: boolean; // Se true, movimento patrimonial (sócios/capital), fora do DRE
   notes?: string;
+  conta_bancaria_id?: string | null;
+  origem?: TransactionOrigin | string;
+  anexo_url?: string | null;
+  criado_por?: string | null;
+  hash_deduplicacao?: string | null;
   created_at: string;
 }
 
@@ -332,6 +360,7 @@ export interface BankAccount {
   name: string;
   bank: string;
   account_type: 'checking' | 'investment' | 'cash';
+  agency?: string;
   account_number: string;
   opening_balance: number;
   initial_balance?: number;
@@ -472,3 +501,165 @@ export interface FinancialIndicators {
   /** 0–100; null quando ainda não há lançamentos */
   health_score?: number | null;
 }
+
+// ============================================================================
+// ASSISTENTE DE LANÇAMENTOS (Fases 1, 2 e 3)
+// ============================================================================
+
+export interface ClassificationRule {
+  id: string;
+  company_id: string;
+  padrao: string;
+  tipo: 'expense' | 'revenue';
+  category_id: string;
+  cost_center_id?: string | null;
+  cost_nature?: 'FIXED' | 'VARIABLE' | string | null;
+  payment_method?: StandardPaymentMethod | string | null;
+  criado_por?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface DuplicateMatchInfo {
+  existingId: string;
+  existingType: 'expense' | 'revenue';
+  description: string;
+  amount: number;
+  date: string;
+  status: string;
+  reason: string;
+}
+
+export type AssistantEntryCardState = 'pendente' | 'lancado' | 'descartado' | 'desfeito';
+
+export interface AssistantProposedEntry {
+  tempId: string;
+  kind: 'expense' | 'revenue';
+  description: string;
+  supplier?: string;
+  client_id?: string;
+  client_name?: string;
+  product_id?: string;
+  category_id: string;
+  cost_center_id?: string;
+  conta_bancaria_id?: string;
+  amount: number;
+  gross_amount?: number;
+  tax_percent?: number;
+  commission_percent?: number;
+  other_deductions?: number;
+  cost_nature?: 'FIXED' | 'VARIABLE';
+  payment_method: StandardPaymentMethod;
+  competence_date: string;
+  due_date: string;
+  paid_date?: string;
+  received_date?: string;
+  status: TransactionStatus;
+  is_equity_movement?: boolean;
+  notes?: string;
+  anexo_url?: string | null;
+  origem: TransactionOrigin;
+  hash_deduplicacao?: string;
+  document_masked?: string;
+  invoice_number?: string;
+  source_bank?: string;
+  installment_label?: string;
+  ai_suggested_category_id?: string;
+  ai_suggested_cost_center_id?: string;
+  matched_rule_id?: string;
+  duplicate_warning?: DuplicateMatchInfo | null;
+  duplicate_override?: boolean;
+  duplicate_existing_id?: string;
+  duplicate_existing_kind?: 'expense' | 'revenue';
+  duplicate_existing_competence_date?: string;
+  card_state?: AssistantEntryCardState;
+  confirmed_id?: string;
+  confirmed_at?: string;
+  discarded?: boolean;
+  undone_at?: string;
+  rule_prompt_handled?: boolean;
+  rule_saved?: boolean;
+}
+
+export interface StatementReviewRow {
+  rowId: string;
+  date: string;
+  originalDescription: string;
+  amount: number;
+  direction: 'outflow' | 'inflow' | 'transfer';
+  entryKind: 'expense' | 'revenue' | 'transfer';
+  supplierOrClientName: string;
+  client_id?: string;
+  product_id?: string;
+  category_id: string;
+  cost_center_id?: string;
+  cost_nature: 'FIXED' | 'VARIABLE';
+  payment_method: StandardPaymentMethod;
+  is_equity_movement: boolean;
+  situation: 'novo' | 'ja_lancado' | 'precisa_atencao';
+  situationReason?: string;
+  matchedTransactionId?: string;
+  matchedTransactionType?: 'expense' | 'revenue';
+  matchedTransactionDescription?: string;
+  matchedPendingSettlement?: boolean;
+  actionMode: 'create' | 'settle' | 'ignore';
+  selected: boolean;
+  hash_deduplicacao: string;
+  notes?: string;
+  matched_rule_id?: string;
+}
+
+export interface StatementBatchSummary {
+  bankAccountId: string;
+  bankAccountName: string;
+  fileName: string;
+  fileFormat: 'OFX' | 'CSV' | 'PDF';
+  anexoUrl?: string | null;
+  openingBalance?: number | null;
+  closingBalance?: number | null;
+  balanceMismatchWarning?: string | null;
+  detectedBankInfo?: {
+    bank?: string;
+    agency?: string;
+    accountNumber?: string;
+  };
+  rows: StatementReviewRow[];
+  processedAt?: string;
+  processedStats?: {
+    createdExpenses: number;
+    createdRevenues: number;
+    settledCount: number;
+    totalOutflows: number;
+    totalInflows: number;
+    systemBalanceAfter: number;
+    statementClosingBalance?: number | null;
+    balanceDifference?: number | null;
+  };
+}
+
+export interface AssistantMessagePayload {
+  type: 'text_proposal' | 'receipt_proposal' | 'statement_review' | 'clarification' | 'info';
+  entries?: AssistantProposedEntry[];
+  statement?: StatementBatchSummary;
+  retryable?: boolean;
+  retryText?: string;
+  errorCode?: string;
+  attachmentMeta?: {
+    path: string;
+    fileName: string;
+    mimeType: string;
+    size: number;
+  };
+}
+
+export interface AssistantMessageRecord {
+  id: string;
+  company_id: string;
+  user_id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  payload_json?: AssistantMessagePayload | null;
+  attachment_url?: string | null;
+  created_at: string;
+}
+
