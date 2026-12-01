@@ -51,6 +51,7 @@ const DRE_GROUP_ORDER = [
   'equity',
 ];
 import { TeamManagementTab } from './TeamManagementTab';
+import { AssistantRulesTab } from './AssistantRulesTab';
 import { formatFinancialErrorMessage } from '../../lib/financialErrorMessages';
 
 interface SettingsViewProps {
@@ -61,7 +62,7 @@ interface SettingsViewProps {
   users: User[];
   currentUserRole?: 'owner' | 'finance' | 'system_admin' | string;
   currentUserId?: string;
-  initialSubTab?: 'team' | 'companies' | 'users' | 'categories' | 'import' | 'database';
+  initialSubTab?: 'team' | 'companies' | 'users' | 'categories' | 'assistant_rules' | 'import' | 'database';
   onSelectCompany?: (companyId: string) => void;
   onAddCompany: (comp: Omit<Company, 'id' | 'created_at'>) => void;
   onUpdateCompany: (comp: Company) => void;
@@ -113,8 +114,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onActionIntercepted,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
-    'team' | 'companies' | 'users' | 'categories' | 'import' | 'database'
+    'team' | 'companies' | 'users' | 'categories' | 'assistant_rules' | 'import' | 'database'
   >(initialSubTab && initialSubTab !== 'team' && initialSubTab !== 'users' ? initialSubTab : 'categories');
+
+  // Permite abrir direto numa subaba (ex.: "Ver em Configurações > Regras" no Assistente)
+  useEffect(() => {
+    if (initialSubTab && initialSubTab !== 'team' && initialSubTab !== 'users') {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
 
   const [signingOutAll, setSigningOutAll] = useState(false);
 
@@ -442,6 +450,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }`}
           >
             Plano de Contas ({categories.filter((c) => c.active !== false).length})
+          </button>
+          <button
+            onClick={() => setActiveSubTab('assistant_rules')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center gap-1.5 ${
+              activeSubTab === 'assistant_rules'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 bg-slate-50 border border-slate-200'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Regras do Assistente</span>
           </button>
           <button
             onClick={() => setActiveSubTab('import')}
@@ -938,6 +957,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
 
       {/* Sub-tab 4: CSV Import */}
+      {/* Regras aprendidas pelo Assistente de Lançamentos */}
+      {activeSubTab === 'assistant_rules' && (
+        <AssistantRulesTab
+          companyId={currentCompanyId}
+          userId={currentUserId}
+          currentUserRole={currentUserRole}
+          categories={categories}
+          costCenters={costCenters}
+        />
+      )}
+
       {activeSubTab === 'import' && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4 shadow-sm">
           <h3 className="text-sm font-bold text-slate-800 font-heading">
