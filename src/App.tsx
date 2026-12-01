@@ -28,6 +28,9 @@ import { CheckoutView } from './components/billing/CheckoutView';
 import { SubscriptionProcessingView } from './components/billing/SubscriptionProcessingView';
 import { TeamView } from './components/team/TeamView';
 import { NoxLogo } from './components/brand/NoxLogo';
+import { AssistantWorkspace } from './components/assistant/AssistantWorkspace';
+import { AssistantDrawer } from './components/assistant/AssistantDrawer';
+import { AttachmentPreviewModal } from './components/assistant/AttachmentPreviewModal';
 import { InternalPreviewApp } from './dev/preview/InternalPreviewApp';
 import { isInternalPreviewEnabled } from './dev/preview/previewGuard';
 import { supabase } from './lib/supabase';
@@ -230,6 +233,10 @@ export default function App() {
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentYearMonth());
   const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
+
+  // Assistente de Lançamentos
+  const [previewAttachment, setPreviewAttachment] = useState<{ path: string; title?: string } | null>(null);
+  const [settingsInitialSubTab, setSettingsInitialSubTab] = useState<'assistant_rules' | 'categories' | undefined>(undefined);
 
   // Falha de conexão com o servidor na abertura (ex.: Supabase fora do ar)
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -862,6 +869,7 @@ export default function App() {
   const tabTitles: Record<NavTab, string> = {
     // Títulos curtos, iguais ao menu lateral, para não serem cortados no topo
     dashboard: 'Dashboard',
+    assistant: 'Assistente',
     revenues: 'Receitas',
     expenses: 'Despesas',
     expense_breakdown: 'Gastos por Categoria',
@@ -1071,6 +1079,124 @@ export default function App() {
     }
     setDb((prev) => ({ ...prev, expenses: prev.expenses.filter((e) => e.id !== id) }));
     return true;
+  };
+
+  // ---------------------------------------------------------------------------
+  // Assistente de Lançamentos: gravação com confirmação do usuário
+  // ---------------------------------------------------------------------------
+  // O assistente usa nomes padronizados de forma de pagamento; o sistema grava estes:
+  const toSystemPaymentMethod = (pm?: string | null): string | undefined => {
+    if (!pm) return undefined;
+    const map: Record<string, string | undefined> = {
+      debit_card: 'debit',
+      auto_debit: 'debit_auto',
+      unspecified: undefined,
+    };
+    return pm in map ? map[pm] : pm;
+  };
+
+  const handlePersistExpenseFromAssistant = async (
+    newExp: Omit<Expense, 'id' | 'created_at'>
+  ): Promise<Expense | null> => {
+    if (!selectedCompanyId) throw new Error('Nenhuma empresa selecionada.');
+    const res = await insertExpense(
+      {
+        ...newExp,
+        company_id: selectedCompanyId,
+        payment_method: toSystemPaymentMethod(newExp.payment_method),
+        criado_por: newExp.criado_por || currentUser?.id || null,
+      },
+      selectedCompanyId
+    );
+    if (res.error || !res.data) throw new Error(res.error || 'Erro ao salvar despesa.');
+    const saved = res.data as Expense;
+    setDb((prev) => ({ ...prev, expenses: [saved, ...prev.expenses] }));
+    return saved;
+  };
+
+  const handlePersistRevenueFromAssistant = async (
+    newRev: Omit<Revenue, 'id' | 'created_at'>
+  ): Promise<Revenue | null> => {
+    if (!selectedCompanyId) throw new Error('Nenhuma empresa selecionada.');
+    const categoryId = newRev.category_id?.trim();
+    if (!categoryId) throw new Error('A categoria da receita é obrigatória.');
+    const payload = {
+      ...newRev,
+      company_id: selectedCompanyId,
+      category_id: categoryId,
+      client_id: newRev.client_id || null,
+      product_id: newRev.product_id || null,
+      cost_center_id: newRev.cost_center_id || null,
+      received_date: newRev.received_date || null,
+      payment_date: newRev.payment_date || null,
+      payment_method: toSystemPaymentMethod(newRev.payment_method) || null,
+      status: normalizeTransactionStatus(newRev.status),
+      criado_por: newRev.criado_por || currentUser?.id || null,
+    };
+    const { data, error } = await supabase.from('revenues').insert(payload).select().single();
+    if (error) throw new Error(`Erro ao salvar receita: ${error.message}`);
+    const saved = data as Revenue;
+    setDb((prev) => ({ ...prev, revenues: [saved, ...prev.revenues] }));
+    return saved;
+  };
+
+  const handleUndoAssistantTransaction = async (
+    id: string,
+    kind: 'expense' | 'revenue'
+  ): Promise<boolean> => {
+    const ok = kind === 'expense' ? await handleDeleteExpense(id) : await handleDeleteRevenue(id);
+    return ok !== false;
+  };
+
+  const handleAssistantBankAccountCreated = (account: BankAccount) => {
+    setDb((prev) => ({
+      ...prev,
+      bankAccounts: [...prev.bankAccounts.filter((b) => b.id !== account.id), account],
+    }));
+  };
+
+  const handleAssistantNavigate = (
+    tab: 'expenses' | 'revenues' | 'settings',
+    options?: { competenceDate?: string; settingsSubTab?: 'assistant_rules' | 'categories' }
+  ) => {
+    if (options?.competenceDate && /^\d{4}-\d{2}/.test(options.competenceDate)) {
+      setSelectedMonth(options.competenceDate.slice(0, 7));
+    }
+    if (tab === 'settings') {
+      setSettingsInitialSubTab(options?.settingsSubTab);
+    }
+    setCurrentTab(tab);
+  };
+
+  const handleStatementBatchCommitted = (result: {
+    insertedExpenses: Expense[];
+    insertedRevenues: Revenue[];
+    settledExpenseIds: string[];
+    settledRevenueIds: string[];
+    bankAccountId: string;
+    totalOutflows: number;
+    totalInflows: number;
+  }) => {
+    const today = getTodayISO();
+    setDb((prev) => ({
+      ...prev,
+      expenses: [
+        ...result.insertedExpenses,
+        ...prev.expenses.map((e) =>
+          result.settledExpenseIds.includes(e.id)
+            ? { ...e, status: 'paid' as TransactionStatus, paid_date: e.paid_date || today }
+            : e
+        ),
+      ],
+      revenues: [
+        ...result.insertedRevenues,
+        ...prev.revenues.map((r) =>
+          result.settledRevenueIds.includes(r.id)
+            ? { ...r, status: 'received' as TransactionStatus, received_date: r.received_date || today }
+            : r
+        ),
+      ],
+    }));
   };
 
   const handleAddClient = async (
@@ -2179,6 +2305,30 @@ export default function App() {
             />
           )}
 
+          {currentTab === 'assistant' && selectedCompanyId && currentUser && (
+            <AssistantWorkspace
+              companyId={selectedCompanyId}
+              companyName={currentCompany.name}
+              currentUser={currentUser}
+              currentUserRole={currentUserRole}
+              expenseCategories={db.expenseCategories.filter((c) => c.company_id === selectedCompanyId)}
+              revenueCategories={db.revenueCategories.filter((c) => c.company_id === selectedCompanyId)}
+              costCenters={companyCostCenters}
+              clients={companyClients}
+              products={companyProducts}
+              bankAccounts={companyBankAccounts}
+              existingExpenses={companyExpenses}
+              existingRevenues={companyRevenues}
+              onPersistExpense={handlePersistExpenseFromAssistant}
+              onPersistRevenue={handlePersistRevenueFromAssistant}
+              onUndoTransaction={handleUndoAssistantTransaction}
+              onBankAccountCreated={handleAssistantBankAccountCreated}
+              onStatementBatchCommitted={handleStatementBatchCommitted}
+              onNavigateTab={handleAssistantNavigate}
+              onPreviewAttachment={(path, title) => setPreviewAttachment({ path, title })}
+            />
+          )}
+
           {currentTab === 'cashflow' && (
             <CashFlowView
               cashFlowPeriods={cashFlowPeriods}
@@ -2208,6 +2358,7 @@ export default function App() {
               onEditRevenue={(rev) => setEditingRevenue(rev)}
               onDeleteRevenue={handleDeleteRevenue}
               onMarkAsReceived={handleMarkAsReceived}
+              onPreviewAttachment={(path, title) => setPreviewAttachment({ path, title })}
             />
           )}
 
@@ -2222,6 +2373,7 @@ export default function App() {
               onEditExpense={(exp) => setEditingExpense(exp)}
               onDeleteExpense={handleDeleteExpense}
               onMarkAsPaid={handleMarkAsPaid}
+              onPreviewAttachment={(path, title) => setPreviewAttachment({ path, title })}
             />
           )}
 
@@ -2361,6 +2513,7 @@ export default function App() {
               onDeleteCategory={handleDeleteCategory}
               onResetDatabase={handleReloadCompanyData}
               onImportCSV={handleImportCSV}
+              initialSubTab={settingsInitialSubTab}
             />
           )}
 
@@ -2411,6 +2564,40 @@ export default function App() {
         currentCompanyId={selectedCompanyId}
         onSaveRevenue={handleUpdateRevenue}
         onSaveExpense={handleUpdateExpense}
+      />
+
+      {/* Assistente de Lançamentos: botão flutuante "Lançar pelo chat" em todas as telas */}
+      {selectedCompanyId && currentUser && (
+        <AssistantDrawer
+          companyId={selectedCompanyId}
+          companyName={currentCompany.name}
+          currentUser={currentUser}
+          currentUserRole={currentUserRole}
+          expenseCategories={db.expenseCategories.filter((c) => c.company_id === selectedCompanyId)}
+          revenueCategories={db.revenueCategories.filter((c) => c.company_id === selectedCompanyId)}
+          costCenters={companyCostCenters}
+          clients={companyClients}
+          products={companyProducts}
+          bankAccounts={companyBankAccounts}
+          existingExpenses={companyExpenses}
+          existingRevenues={companyRevenues}
+          hideFab={currentTab === 'assistant'}
+          onPersistExpense={handlePersistExpenseFromAssistant}
+          onPersistRevenue={handlePersistRevenueFromAssistant}
+          onUndoTransaction={handleUndoAssistantTransaction}
+          onBankAccountCreated={handleAssistantBankAccountCreated}
+          onStatementBatchCommitted={handleStatementBatchCommitted}
+          onNavigateTab={handleAssistantNavigate}
+          onPreviewAttachment={(path, title) => setPreviewAttachment({ path, title })}
+        />
+      )}
+
+      {/* Visualização segura de comprovantes anexados (bucket privado) */}
+      <AttachmentPreviewModal
+        isOpen={Boolean(previewAttachment)}
+        storagePath={previewAttachment?.path || null}
+        title={previewAttachment?.title}
+        onClose={() => setPreviewAttachment(null)}
       />
     </div>
   );
