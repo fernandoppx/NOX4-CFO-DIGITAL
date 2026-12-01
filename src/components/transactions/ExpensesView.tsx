@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Tag,
   XCircle,
+  Paperclip,
 } from 'lucide-react';
 import { Expense, CostCenter, Category, TransactionStatus } from '../../types';
 import { formatCurrency, formatDate, getCurrentYearMonth } from '../../lib/utils';
@@ -22,6 +23,7 @@ import { MonthPickerFilter } from '../common/MonthPickerFilter';
 import { formatFinancialErrorMessage, formatNullableText } from '../../lib/financialErrorMessages';
 
 interface ExpensesViewProps {
+  onPreviewAttachment?: (storagePath: string, title?: string) => void;
   expenses: Expense[];
   costCenters: CostCenter[];
   categories: Category[];
@@ -34,6 +36,7 @@ interface ExpensesViewProps {
 }
 
 export const ExpensesView: React.FC<ExpensesViewProps> = ({
+  onPreviewAttachment,
   expenses,
   costCenters,
   categories,
@@ -347,7 +350,19 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({
                     >
                       {/* Descrição & Fornecedor */}
                       <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-800">{exp.description}</div>
+                        <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                          <span>{exp.description}</span>
+                          {exp.anexo_url && onPreviewAttachment && (
+                            <button
+                              type="button"
+                              title="Ver comprovante anexado"
+                              onClick={() => onPreviewAttachment(exp.anexo_url!, exp.description)}
+                              className="p-0.5 rounded text-blue-600 hover:bg-blue-50 cursor-pointer shrink-0"
+                            >
+                              <Paperclip className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                           <Building2 className="w-3 h-3 text-slate-400" />
                           <span>{formatNullableText(exp.supplier, 'Fornecedor não informado')}</span>

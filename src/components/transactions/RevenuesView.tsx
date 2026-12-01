@@ -16,6 +16,7 @@ import {
   Edit2,
   Calendar,
   XCircle,
+  Paperclip,
 } from 'lucide-react';
 import { Revenue, Client, Product, CostCenter, Category, TransactionStatus } from '../../types';
 import { formatCurrency, formatDate, getCurrentYearMonth } from '../../lib/utils';
@@ -24,6 +25,7 @@ import { MonthPickerFilter } from '../common/MonthPickerFilter';
 import { formatFinancialErrorMessage, formatNullableText } from '../../lib/financialErrorMessages';
 
 interface RevenuesViewProps {
+  onPreviewAttachment?: (storagePath: string, title?: string) => void;
   revenues: Revenue[];
   clients: Client[];
   products: Product[];
@@ -38,6 +40,7 @@ interface RevenuesViewProps {
 }
 
 export const RevenuesView: React.FC<RevenuesViewProps> = ({
+  onPreviewAttachment,
   revenues,
   clients,
   products,
@@ -331,7 +334,19 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
                     >
                       {/* Descrição & Cliente */}
                       <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-800">{rev.description}</div>
+                        <div className="font-semibold text-slate-800 flex items-center gap-1.5">
+                          <span>{rev.description}</span>
+                          {rev.anexo_url && onPreviewAttachment && (
+                            <button
+                              type="button"
+                              title="Ver comprovante anexado"
+                              onClick={() => onPreviewAttachment(rev.anexo_url!, rev.description)}
+                              className="p-0.5 rounded text-blue-600 hover:bg-blue-50 cursor-pointer shrink-0"
+                            >
+                              <Paperclip className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                         <div className="text-[11px] text-blue-600 flex items-center gap-1 mt-0.5">
                           <Building2 className="w-3 h-3 text-slate-400" />
                           <span>{client ? client.name : 'Cliente Avulso'}</span>
