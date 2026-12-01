@@ -558,7 +558,9 @@ export function sanitizeAiClientError(
 
 // Endereço da Edge Function do Supabase que roda a IA do assistente.
 // (Em produção a Vercel serve só o front; o servidor Express não existe lá.)
-function assistantEndpoint(route: 'interpret-text' | 'interpret-receipt' | 'interpret-statement'): string {
+function assistantEndpoint(
+  route: 'interpret-text' | 'interpret-receipt' | 'interpret-statement' | 'usage-summary'
+): string {
   const base = String(import.meta.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
   return `${base}/functions/v1/assistant/${route}`;
 }
@@ -932,4 +934,38 @@ export async function commitStatementBatchToSupabase(params: {
     settledExpenseIds: baixasDespesas.map((b) => b.id),
     settledRevenueIds: baixasReceitas.map((b) => b.id),
   };
+}
+
+export interface AssistantUsageSummary {
+  provider: 'claude' | 'gemini';
+  model: string | null;
+  budgetUsd: number;
+  usedUsd: number;
+  remainingUsd: number;
+  percentUsed: number;
+  inputTokens: number;
+  outputTokens: number;
+  requests: number;
+  claudeRequests: number;
+  geminiRequests: number;
+  companyUsedUsd: number;
+  avgCostPerRequestUsd: number;
+  estimatedRemainingRequests: number | null;
+  periodStart: string;
+  resetsAt: string;
+}
+
+/** Consumo de IA no ciclo de crédito atual (estimado a partir dos tokens de cada chamada). */
+export async function fetchAssistantUsageSummary(companyId: string): Promise<AssistantUsageSummary> {
+  const token = await getAccessToken();
+  const resp = await fetch(assistantEndpoint('usage-summary'), {
+    method: 'POST',
+    headers: assistantHeaders(token),
+    body: JSON.stringify({ companyId }),
+  });
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok || !data) {
+    throw new Error(data?.error || 'Não foi possível carregar o consumo da IA.');
+  }
+  return data as AssistantUsageSummary;
 }
