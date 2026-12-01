@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   AssistantProposedEntry,
   BankAccount,
@@ -113,6 +114,194 @@ function formatErrorForLog(err: any): string {
   return status ? `status=${status} ${msg}` : msg;
 }
 
+
+// ---------------------------------------------------------------------------
+// Provedor Claude (Anthropic). Quando ANTHROPIC_API_KEY está configurada, o
+// Claude é o modelo principal e o Gemini vira reserva. As chamadas continuam no
+// formato do Gemini (contents/config/responseSchema); aqui elas são traduzidas
+// para a Messages API, e a resposta volta no formato { text } que o resto do
+// código já espera. Saída estruturada via ferramenta forçada (tool_choice).
+// ---------------------------------------------------------------------------
+const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5-5';
+const CLAUDE_MIN_TIMEOUT_MS = 60000;
+
+export function isClaudeConfigured(): boolean {
+  return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+}
+
+export function claudeModelName(): string {
+  return process.env.CLAUDE_MODEL?.trim() || DEFAULT_CLAUDE_MODEL;
+}
+
+/** Converte o schema do Gemini (Type.OBJECT, nullable...) em JSON Schema. */
+export function geminiSchemaToJsonSchema(schema: any): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  const out: any = {};
+  const rawType = typeof schema.type === 'string' ? schema.type.toLowerCase() : undefined;
+  if (rawType) out.type = schema.nullable ? [rawType, 'null'] : rawType;
+  if (schema.description) out.description = schema.description;
+  if (Array.isArray(schema.enum)) out.enum = schema.enum;
+  if (schema.properties) {
+    out.properties = {};
+    for (const [k, v] of Object.entries(schema.properties)) {
+      out.properties[k] = geminiSchemaToJsonSchema(v);
+    }
+  }
+  if (schema.items) out.items = geminiSchemaToJsonSchema(schema.items);
+  if (Array.isArray(schema.required)) out.required = schema.required;
+  return out;
+}
+
+function partToClaudeBlock(part: any): any | null {
+  if (!part) return null;
+  if (typeof part.text === 'string') return part.text ? { type: 'text', text: part.text } : null;
+  const inline = part.inlineData;
+  if (inline?.data) {
+    const mime = String(inline.mimeType || '').toLowerCase();
+    if (mime === 'application/pdf') {
+      return { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: inline.data } };
+    }
+    if (mime.startsWith('image/')) {
+      return { type: 'image', source: { type: 'base64', media_type: mime, data: inline.data } };
+    }
+  }
+  return null;
+}
+
+/** Converte contents do Gemini em messages do Claude (alternando user/assistant). */
+export function geminiContentsToClaudeMessages(contents: any): any[] {
+  const list = typeof contents === 'string'
+    ? [{ role: 'user', parts: [{ text: contents }] }]
+    : Array.isArray(contents) ? contents : [contents];
+  const messages: any[] = [];
+  for (const c of list) {
+    const role = c?.role === 'model' || c?.role === 'assistant' ? 'assistant' : 'user';
+    const parts = typeof c === 'string' ? [{ text: c }] : Array.isArray(c?.parts) ? c.parts : [];
+    const blocks = parts.map(partToClaudeBlock).filter(Boolean);
+    if (blocks.length === 0) continue;
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) last.content.push(...blocks);
+    else messages.push({ role, content: blocks });
+  }
+  while (messages.length && messages[0].role !== 'user') messages.shift();
+  return messages;
+}
+
+
+// ---------------------------------------------------------------------------
+// Medição de consumo de IA. Cada chamada (Claude ou Gemini) registra tokens e
+// custo estimado no coletor da requisição atual; a Edge Function grava no banco.
+// ---------------------------------------------------------------------------
+export interface AiUsageRecord {
+  provider: 'claude' | 'gemini';
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+const usageStore = new AsyncLocalStorage<AiUsageRecord[]>();
+
+/** Executa fn coletando o consumo de IA em `sink` (preenchido mesmo se fn falhar). */
+export function withAiUsageCollector<T>(sink: AiUsageRecord[], fn: () => Promise<T>): Promise<T> {
+  return usageStore.run(sink, fn);
+}
+
+// Preço por 1 milhão de tokens em USD (tabela pública da Anthropic, dez/2026).
+const CLAUDE_PRICES_PER_MTOK: Record<string, { input: number; output: number; longInput?: number; longOutput?: number }> = {
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, longInput: 0.5, longOutput: 2.5 },
+  'claude-sonnet-5-5': { input: 2, output: 10 },
+  'claude-opus-5-5': { input: 4, output: 20 },
+};
+
+export function estimateClaudeCostUsd(model: string, inputTokens: number, outputTokens: number): number {
+  const price = CLAUDE_PRICES_PER_MTOK[model] || CLAUDE_PRICES_PER_MTOK[DEFAULT_CLAUDE_MODEL];
+  const long = inputTokens > 100000 && price.longInput !== undefined;
+  const inPrice = long ? price.longInput! : price.input;
+  const outPrice = long ? price.longOutput! : price.output;
+  return (inputTokens * inPrice + outputTokens * outPrice) / 1_000_000;
+}
+
+function recordAiUsage(rec: AiUsageRecord) {
+  try {
+    usageStore.getStore()?.push(rec);
+  } catch {
+    // medição nunca derruba o lançamento
+  }
+}
+
+class ClaudeApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function callClaude(params: { contents: any; config?: any; timeoutMs: number }): Promise<{ text: string }> {
+  const config = params.config || {};
+  const body: any = {
+    model: claudeModelName(),
+    max_tokens: Number(process.env.CLAUDE_MAX_TOKENS || 8192),
+    messages: geminiContentsToClaudeMessages(params.contents),
+  };
+  if (config.systemInstruction) body.system = String(config.systemInstruction);
+  const hasSchema = Boolean(config.responseSchema);
+  if (hasSchema) {
+    body.tools = [{
+      name: 'responder',
+      description: 'Devolve a resposta estruturada pedida.',
+      input_schema: geminiSchemaToJsonSchema(config.responseSchema),
+    }];
+    body.tool_choice = { type: 'tool', name: 'responder' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(params.timeoutMs, CLAUDE_MIN_TIMEOUT_MS));
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': String(process.env.ANTHROPIC_API_KEY).trim(),
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      // 529 = sobrecarga da Anthropic; tratamos como 503 para cair no fluxo de reserva.
+      const status = res.status === 529 ? 503 : res.status;
+      throw new ClaudeApiError(status, `Claude HTTP ${res.status}: ${raw.slice(0, 300)}`);
+    }
+    const data = JSON.parse(raw);
+    const u = data?.usage || {};
+    const inputTokens =
+      Number(u.input_tokens || 0) + Number(u.cache_creation_input_tokens || 0) + Number(u.cache_read_input_tokens || 0);
+    const outputTokens = Number(u.output_tokens || 0);
+    recordAiUsage({
+      provider: 'claude',
+      model: body.model,
+      inputTokens,
+      outputTokens,
+      costUsd: estimateClaudeCostUsd(body.model, inputTokens, outputTokens),
+    });
+    const blocks: any[] = Array.isArray(data?.content) ? data.content : [];
+    if (hasSchema) {
+      const tool = blocks.find((b) => b?.type === 'tool_use');
+      if (!tool) throw new Error('Claude não devolveu a resposta estruturada.');
+      return { text: JSON.stringify(tool.input ?? {}) };
+    }
+    return { text: blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('') };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw new Error('AI_TIMEOUT_CLAUDE');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function generateWithTimeout(
   ai: GoogleGenAI,
   params: { model: string; contents: any; config?: any },
@@ -137,7 +326,16 @@ async function generateWithTimeout(
         abortSignal: controller.signal,
       },
     });
-    return await Promise.race([callPromise, timeoutPromise]);
+    const res: any = await Promise.race([callPromise, timeoutPromise]);
+    const um = res?.usageMetadata || {};
+    recordAiUsage({
+      provider: 'gemini',
+      model: params.model,
+      inputTokens: Number(um.promptTokenCount || 0),
+      outputTokens: Number(um.candidatesTokenCount || 0) + Number(um.thoughtsTokenCount || 0),
+      costUsd: 0, // plano gratuito do Gemini
+    });
+    return res;
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -162,6 +360,38 @@ export async function callGeminiWithResilience(params: {
   let lastError: any = null;
   const failedModels = new Set<string>();
   const attemptErrors: any[] = [];
+
+  // Claude como principal quando configurado; Gemini (principal e reserva) vira reserva.
+  if (isClaudeConfigured()) {
+    const claudeModel = claudeModelName();
+    const claudeDelays = [1500];
+    for (let attempt = 0; attempt <= claudeDelays.length; attempt++) {
+      try {
+        const res = await callClaude({ contents: params.contents, config: params.config, timeoutMs });
+        params.onModelUsed?.({ model: claudeModel, tier: 'principal' });
+        return res as any;
+      } catch (err: any) {
+        lastError = err;
+        attemptErrors.push(err);
+        failedModels.add(claudeModel);
+        console.warn(
+          `[Assistant AI] Claude "${claudeModel}" falhou (tentativa ${attempt + 1}/${claudeDelays.length + 1}): ${formatErrorForLog(err)}`
+        );
+        const transient = isTransientAiError(err) || err?.message === 'AI_TIMEOUT_CLAUDE';
+        // Erro não transitório (ex.: chave inválida, crédito esgotado): vai direto para o Gemini.
+        if (!transient) break;
+        if (attempt < claudeDelays.length) await sleepMs(claudeDelays[attempt]);
+      }
+    }
+    if (!params.ai) {
+      throw new AiOverloadError(AI_OVERLOAD_USER_MESSAGE, {
+        code: 'AI_OVERLOAD',
+        failedModels: Array.from(failedModels),
+        lastModelError: formatErrorForLog(lastError),
+      });
+    }
+    console.warn('[Assistant AI] Claude indisponível; usando Gemini como reserva.');
+  }
 
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
     try {
@@ -259,6 +489,8 @@ export function isValidUuid(val?: string | null): val is string {
 let cachedAI: GoogleGenAI | null = null;
 export function getAIClient(): GoogleGenAI {
   if (!process.env.GEMINI_API_KEY) {
+    // Com o Claude configurado o Gemini é opcional (só reserva).
+    if (isClaudeConfigured()) return null as unknown as GoogleGenAI;
     throw new Error('GEMINI_API_KEY não configurada no servidor.');
   }
   if (!cachedAI) {
