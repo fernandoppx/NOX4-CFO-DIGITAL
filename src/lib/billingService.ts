@@ -239,7 +239,8 @@ export async function fetchActivePlans(): Promise<{ data: Plan[] | null; error: 
         promo_price,
         promo_cycles,
         promo_starts_at,
-        promo_ends_at`;
+        promo_ends_at,
+        ai_monthly_readings`;
 
     let { data, error }: { data: any[] | null; error: any } = await supabase
       .from('plans')

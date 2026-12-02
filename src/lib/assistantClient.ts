@@ -463,6 +463,16 @@ export function sanitizeAiClientError(
     msg.startsWith('{') || msg.startsWith('[') || msg.startsWith('<');
   const safeReadable = msg && !looksOpaque ? msg : '';
 
+  if (normalizedCode === 'AI_LIMIT') {
+    // Franquia mensal de leituras com IA do plano atingida: não adianta tentar de novo.
+    return new AssistantApiError(
+      safeReadable || 'A franquia de leituras com IA deste mês acabou.',
+      false,
+      status || 429,
+      'AI_LIMIT'
+    );
+  }
+
   if (normalizedCode === 'AI_QUOTA') {
     return new AssistantApiError(
       safeReadable || AI_QUOTA_CLIENT_MESSAGE,
@@ -953,6 +963,13 @@ export interface AssistantUsageSummary {
   estimatedRemainingRequests: number | null;
   periodStart: string;
   resetsAt: string;
+  /** Franquia mensal de leituras com IA da empresa (null = sem limite). */
+  franchiseLimit: number | null;
+  franchiseUsed: number;
+  franchisePlan: string;
+  franchiseResetsAt: string;
+  /** Só o System Admin vê o crédito global de IA. */
+  isSystemAdmin: boolean;
 }
 
 /** Consumo de IA no ciclo de crédito atual (estimado a partir dos tokens de cada chamada). */
