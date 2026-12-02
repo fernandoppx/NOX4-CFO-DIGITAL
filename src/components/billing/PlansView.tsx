@@ -30,6 +30,7 @@ const CORE_FEATURES = [
   'Fluxo de Caixa',
   'CFO Digital',
   'Indicadores e dashboards',
+  'Assistente de Lançamentos com IA',
 ];
 
 export const PlansView: React.FC<PlansViewProps> = ({
@@ -345,6 +346,15 @@ export const PlansView: React.FC<PlansViewProps> = ({
                           {plan.included_users} {plan.included_users === 1 ? 'usuário incluído' : 'usuários incluídos'}
                         </span>
                       </div>
+
+                      {plan.ai_monthly_readings ? (
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="font-medium text-slate-200">
+                            {plan.ai_monthly_readings.toLocaleString('pt-BR')} leituras com IA por mês
+                          </span>
+                        </div>
+                      ) : null}
 
                       {CORE_FEATURES.map((feat) => (
                         <div key={feat} className="flex items-center gap-2">
