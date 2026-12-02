@@ -28,6 +28,8 @@ export interface Plan {
   /** Plano em destaque na vitrine */
   highlight?: boolean | null;
   extra_company_price?: number | null;
+  /** Franquia mensal de leituras com IA do Assistente de Lançamentos, por empresa. */
+  ai_monthly_readings?: number | null;
   /** Promoção (ex.: Black Friday): valor cobrado por ciclo durante promo_cycles ciclos */
   promo_label?: string | null;
   promo_price?: number | null;
