@@ -73,6 +73,7 @@ import {
 import { formatCurrency } from '../../lib/utils';
 import { TransactionConfirmationCard } from './TransactionConfirmationCard';
 import { StatementReviewTable } from './StatementReviewTable';
+import { AssistantUsageBar } from './AssistantUsageBar';
 
 interface AssistantWorkspaceProps {
   companyId: string;
@@ -1324,6 +1325,9 @@ export const AssistantWorkspace: React.FC<AssistantWorkspaceProps> = ({
           </button>
         )}
       </div>
+
+      {/* Consumo de IA no ciclo de crédito */}
+      <AssistantUsageBar companyId={companyId} refreshKey={messages.length} compact={compact} />
 
       {/* Viewer Read-Only Banner */}
       {isViewer && (

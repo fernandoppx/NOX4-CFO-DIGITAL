@@ -28,6 +28,7 @@ export function buildAssistantFunction({ types, financialEngine, assistantUtils,
     '//         e supabase/functions-src/assistant.ts',
     "import { GoogleGenAI, Type } from 'npm:@google/genai@2.4.0';",
     "import { createClient, SupabaseClient } from 'npm:@supabase/supabase-js@2';",
+    "import { AsyncLocalStorage } from 'node:async_hooks';",
     '',
   ].join('\n');
   return [
