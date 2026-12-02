@@ -82,7 +82,13 @@ function serviceClient() {
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
-async function saveUsage(companyId: string, userId: string, route: string, usage: AiUsageRecord[]) {
+async function saveUsage(
+  companyId: string,
+  userId: string,
+  route: string,
+  usage: AiUsageRecord[],
+  requestId: string
+) {
   if (!usage.length) return;
   const client = serviceClient();
   if (!client) return;
@@ -95,6 +101,7 @@ async function saveUsage(companyId: string, userId: string, route: string, usage
     tokens_entrada: u.inputTokens,
     tokens_saida: u.outputTokens,
     custo_usd: u.costUsd,
+    request_id: requestId,
   }));
   const { error } = await client.from('assistente_uso_ia').insert(rows);
   if (error) console.error('[Assistant AI] Falha ao gravar consumo:', error.message);
@@ -109,8 +116,57 @@ async function runMetered<T>(
   try {
     return await withAiUsageCollector(usage, fn);
   } finally {
-    await saveUsage(ctx.companyId, ctx.userId, route, usage);
+    await saveUsage(ctx.companyId, ctx.userId, route, usage, crypto.randomUUID());
   }
+}
+
+
+// ---- Franquia mensal de leituras com IA (por plano) ------------------------
+interface FranchiseStatus {
+  limit: number | null;
+  used: number;
+  plan: string;
+  resetsAt: string;
+}
+
+async function loadFranchise(companyId: string): Promise<FranchiseStatus | null> {
+  const client = serviceClient();
+  if (!client) return null;
+  const { data, error } = await client.rpc('assistente_franquia_ia', { p_organization_id: companyId });
+  if (error) {
+    console.error('[Assistant AI] Falha ao ler franquia:', error.message);
+    return null;
+  }
+  const r = (Array.isArray(data) ? data[0] : data) || {};
+  return {
+    limit: r.limite === null || r.limite === undefined ? null : Number(r.limite),
+    used: Number(r.usadas || 0),
+    plan: String(r.plano || ''),
+    resetsAt: String(r.proximo_mes || ''),
+  };
+}
+
+function formatDayMonth(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'o início do próximo mês';
+  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' });
+}
+
+/** Devolve a resposta de bloqueio se a franquia do mês acabou; senão null. */
+async function franchiseBlock(companyId: string): Promise<Response | null> {
+  const f = await loadFranchise(companyId);
+  // Se não der para ler a franquia, não bloqueia o usuário por erro nosso.
+  if (!f || f.limit === null || f.used < f.limit) return null;
+  return json(
+    {
+      code: 'AI_LIMIT',
+      error:
+        `A franquia de ${f.limit} leituras com IA do seu plano neste mês acabou. ` +
+        `Ela renova em ${formatDayMonth(f.resetsAt)}. Até lá, lance pelo botão "Novo Lançamento" ` +
+        `ou importe uma planilha em Configurações.`,
+    },
+    429
+  );
 }
 
 // Ciclo de crédito: renova no dia CLAUDE_CREDIT_RESET_DAY (dia da fatura do plano Team).
@@ -141,12 +197,49 @@ async function routeUsageSummary(req: Request, body: any): Promise<Response> {
     return json({ error: 'Não foi possível carregar o consumo da IA.' }, 500);
   }
   const r = (Array.isArray(data) ? data[0] : data) || {};
+  const franchise = await loadFranchise(companyId);
+  const { data: adminRow } = await client
+    .from('system_admins')
+    .select('user_id')
+    .eq('user_id', auth.context.userId)
+    .maybeSingle();
+  const isSystemAdmin = Boolean(adminRow);
   const budgetUsd = Number(Deno.env.get('CLAUDE_MONTHLY_BUDGET_USD') || 160);
   const usedUsd = Number(r.custo_usd || 0);
   const claudeRequests = Number(r.pedidos_claude || 0);
   const avgCost = claudeRequests > 0 ? usedUsd / claudeRequests : 0;
   const remainingUsd = Math.max(budgetUsd - usedUsd, 0);
+  const franchiseFields = {
+    franchiseLimit: franchise ? franchise.limit : null,
+    franchiseUsed: franchise ? franchise.used : 0,
+    franchisePlan: franchise ? franchise.plan : '',
+    franchiseResetsAt: franchise ? franchise.resetsAt : end.toISOString(),
+    isSystemAdmin,
+  };
+  if (!isSystemAdmin) {
+    // Clientes veem só a franquia da própria empresa, nunca o crédito global de IA.
+    return json({
+      provider: isClaudeConfigured() ? 'claude' : 'gemini',
+      model: null,
+      budgetUsd: 0,
+      usedUsd: 0,
+      remainingUsd: 0,
+      percentUsed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      requests: 0,
+      claudeRequests: 0,
+      geminiRequests: 0,
+      companyUsedUsd: 0,
+      avgCostPerRequestUsd: 0,
+      estimatedRemainingRequests: null,
+      periodStart: start.toISOString(),
+      resetsAt: end.toISOString(),
+      ...franchiseFields,
+    });
+  }
   return json({
+    ...franchiseFields,
     provider: isClaudeConfigured() ? 'claude' : 'gemini',
     model: isClaudeConfigured() ? claudeModelName() : null,
     budgetUsd,
@@ -174,6 +267,8 @@ async function routeInterpretText(req: Request, body: any): Promise<Response> {
   const auth = await authenticateAndLoadOrgContext(req.headers.get('authorization') || undefined, companyId);
   if (!('context' in auth)) return json({ error: auth.error }, auth.status);
   try {
+    const blocked = await franchiseBlock(auth.context.companyId);
+    if (blocked) return blocked;
     const result = await runMetered(auth.context, 'interpret-text', () => handleInterpretText({
       ctx: auth.context,
       message: message.trim(),
@@ -193,6 +288,8 @@ async function routeInterpretReceipt(req: Request, body: any): Promise<Response>
   const auth = await authenticateAndLoadOrgContext(req.headers.get('authorization') || undefined, companyId);
   if (!('context' in auth)) return json({ error: auth.error }, auth.status);
   try {
+    const blocked = await franchiseBlock(auth.context.companyId);
+    if (blocked) return blocked;
     const result = await runMetered(auth.context, 'interpret-receipt', () => handleInterpretReceipt({
       ctx: auth.context,
       fileBase64,
@@ -227,6 +324,8 @@ async function routeInterpretStatement(req: Request, body: any): Promise<Respons
   const auth = await authenticateAndLoadOrgContext(req.headers.get('authorization') || undefined, companyId);
   if (!('context' in auth)) return json({ error: auth.error }, auth.status);
   try {
+    const blocked = await franchiseBlock(auth.context.companyId);
+    if (blocked) return blocked;
     const result = await runMetered(auth.context, 'interpret-statement', () => handleInterpretStatement({
       ctx: auth.context,
       fileFormat,
