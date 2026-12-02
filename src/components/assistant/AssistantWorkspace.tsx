@@ -74,6 +74,7 @@ import { formatCurrency } from '../../lib/utils';
 import { TransactionConfirmationCard } from './TransactionConfirmationCard';
 import { StatementReviewTable } from './StatementReviewTable';
 import { AssistantUsageBar } from './AssistantUsageBar';
+import { greetingFor } from '../../lib/mobileUi';
 
 interface AssistantWorkspaceProps {
   companyId: string;
@@ -107,6 +108,8 @@ interface AssistantWorkspaceProps {
   ) => void;
   onPreviewAttachment?: (storagePath: string, title?: string) => void;
   compact?: boolean;
+  /** Esconde o cabeçalho próprio (o app de celular já mostra um). */
+  hideHeader?: boolean;
 }
 
 const EXAMPLE_PROMPTS = [
@@ -143,6 +146,7 @@ export const AssistantWorkspace: React.FC<AssistantWorkspaceProps> = ({
   onNavigateTab,
   onPreviewAttachment,
   compact = false,
+  hideHeader,
 }) => {
   const isViewer = currentUserRole === 'viewer';
 
@@ -1294,6 +1298,7 @@ export const AssistantWorkspace: React.FC<AssistantWorkspaceProps> = ({
       }`}
     >
       {/* Workspace Header */}
+      {!hideHeader && (
       <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="p-2 rounded-xl bg-blue-600 text-white shadow-xs shrink-0">
@@ -1325,6 +1330,7 @@ export const AssistantWorkspace: React.FC<AssistantWorkspaceProps> = ({
           </button>
         )}
       </div>
+      )}
 
       {/* Consumo de IA no ciclo de crédito */}
       <AssistantUsageBar companyId={companyId} refreshKey={messages.length} compact={compact} />
@@ -1408,10 +1414,10 @@ export const AssistantWorkspace: React.FC<AssistantWorkspaceProps> = ({
             </div>
             <div className="space-y-1.5">
               <h3 className="text-base font-bold text-slate-800 font-heading">
-                Registre lançamentos em segundos
+                {greetingFor(currentUser.name)}! O que você gastou hoje?
               </h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Escreva como você falaria naturalmente, envie foto ou PDF de um comprovante, ou importe o extrato bancário (OFX, CSV ou PDF). Nada é gravado sem sua confirmação.
+                Escreva como você falaria, mande a foto ou o PDF do comprovante, ou envie o extrato do banco (OFX, CSV ou PDF). Nada é gravado sem a sua confirmação.
               </p>
             </div>
 
@@ -1437,7 +1443,13 @@ export const AssistantWorkspace: React.FC<AssistantWorkspaceProps> = ({
             )}
           </div>
         ) : (
-          messages.map((msg) => {
+          <>
+          <div className="flex justify-start">
+            <div className="max-w-[85%] bg-white border border-slate-200 rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-sm text-slate-700 shadow-2xs">
+              <strong>{greetingFor(currentUser.name)}!</strong> O que você gastou hoje?
+            </div>
+          </div>
+          {messages.map((msg) => {
             const isUser = msg.role === 'user';
             const entries = msg.payload_json?.entries || [];
             const hasStatement = Boolean(msg.payload_json?.statement);
@@ -1591,7 +1603,8 @@ export const AssistantWorkspace: React.FC<AssistantWorkspaceProps> = ({
                 )}
               </div>
             );
-          })
+          })}
+          </>
         )}
 
         {isProcessing && (

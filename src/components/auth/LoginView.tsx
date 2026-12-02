@@ -283,7 +283,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       />
 
       {/* Top Header Bar */}
-      <header className="relative z-10 w-full max-w-7xl mx-auto px-6 py-5 flex items-center justify-between">
+      <header className="relative z-10 w-full max-w-7xl mx-auto px-6 py-5 hidden md:flex items-center justify-between">
         <div className="flex items-center gap-3">
           <NoxLogo size="sm" layout="horizontal" theme="dark" showSubtitle={true} />
         </div>
@@ -299,7 +299,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {/* Main Content Hero & Login Box */}
       <main className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 flex-1 flex flex-col lg:flex-row items-center justify-center gap-10 lg:gap-16 my-auto">
         {/* Left Side: Value Proposition */}
-        <div className="flex-1 max-w-lg text-center lg:text-left space-y-6">
+        {/* No celular (app) o login vai direto ao formulário, com a logo no topo dele */}
+        <div className="hidden md:block flex-1 max-w-lg text-center lg:text-left space-y-6">
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-semibold">
             <Sparkles className="w-3.5 h-3.5" />
             <span>Sistema Financeiro & Controladoria 360°</span>

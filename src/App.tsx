@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Sidebar, NavTab } from './components/layout/Sidebar';
+import { MobileApp } from './components/mobile/MobileApp';
+import { useMobileLayout } from './lib/mobileUi';
 import { Header } from './components/layout/Header';
 import { ExecutiveDashboard } from './components/dashboard/ExecutiveDashboard';
 import { DREView } from './components/dre/DREView';
@@ -231,6 +233,7 @@ export default function App() {
 
   // Navigation & Filter States
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
+  const { isMobile, isSmallScreen, layoutPref, setLayoutPref } = useMobileLayout();
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentYearMonth());
   const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
 
@@ -2204,66 +2207,9 @@ export default function App() {
     );
   }
 
-  return (
-    <div className="flex h-screen bg-[#F1F5F9] text-slate-900 overflow-hidden font-sans antialiased">
-      {/* Sidebar Navigation */}
-      <Sidebar
-        currentTab={currentTab}
-        onSelectTab={(tab) => setCurrentTab(tab)}
-        currentUser={currentUser}
-        isSystemAdmin={isSysAdmin}
-        currentUserRole={currentUserRole}
-        userOrganizations={userOrganizations}
-        activeOrganizationId={selectedCompanyId}
-        onSelectCompany={(id) => {
-          setSelectedCompanyId(id);
-          setDb((prev) => ({ ...prev, currentCompanyId: id }));
-        }}
-        onLogout={handleLogout}
-        isMobileOpen={isMobileNavOpen}
-        onCloseMobile={() => setIsMobileNavOpen(false)}
-      />
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {/* Top Header */}
-        <Header
-          companies={userOrganizations}
-          currentCompanyId={selectedCompanyId}
-          onSelectCompany={(id) => setSelectedCompanyId(id)}
-          selectedMonth={selectedMonth}
-          onSelectMonth={(m) => setSelectedMonth(m)}
-          onOpenNewTransactionModal={() => handleOpenNewTransactionModal('revenue')}
-          activeTabTitle={tabTitles[currentTab]}
-          currentUser={currentUser}
-          onLogout={handleLogout}
-          onNavigateSettings={() => setCurrentTab('settings')}
-          onUpdateUser={handleUpdateUser}
-          onOpenMobileNav={() => setIsMobileNavOpen(true)}
-          currentUserRole={currentUserRole}
-          isSystemAdmin={isSysAdmin}
-          // As telas que dependem de período já têm filtro próprio (sincronizado com o mesmo estado);
-          // as demais não dependem de mês. Desligado para não duplicar o filtro.
-          showPeriodFilter={false}
-        />
-
-        {/* View Router */}
-        <main className="flex-1 overflow-y-auto p-3 sm:p-6 bg-[#F1F5F9]">
-          {dataNotice && (
-            <div className="mb-4 flex items-start justify-between gap-3 p-3 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl text-xs" role="status">
-              <span>{dataNotice}</span>
-              <button type="button" onClick={() => setDataNotice(null)} className="font-bold text-blue-600 shrink-0" aria-label="Fechar aviso">
-                ✕
-              </button>
-            </div>
-          )}
-          {isFinancialDataLoading && (
-            <div className="mb-4 flex items-center gap-2 text-xs text-slate-500" role="status">
-              <div className="w-3.5 h-3.5 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
-              Carregando dados da empresa...
-            </div>
-          )}
-
+  // Telas do sistema (usadas no layout de computador e abertas pelo menu "Mais" no celular)
+  const viewRouter = (
+    <>
           {currentTab === 'admin_panel' && isSysAdmin && (
             <SystemAdminPanel
               currentUser={currentUser}
@@ -2523,9 +2469,12 @@ export default function App() {
               currentUserRole={currentUserRole}
             />
           )}
-        </main>
-      </div>
+    </>
+  );
 
+  // Janelas compartilhadas pelos dois layouts (novo lançamento, edição e anexos)
+  const sharedModals = (
+    <>
       {/* Global New Transaction Modal */}
       <NewTransactionModal
         isOpen={isNewTransactionModalOpen}
@@ -2566,6 +2515,148 @@ export default function App() {
         onSaveExpense={handleUpdateExpense}
       />
 
+      {/* Visualização segura de comprovantes anexados (bucket privado) */}
+      <AttachmentPreviewModal
+        isOpen={Boolean(previewAttachment)}
+        storagePath={previewAttachment?.path || null}
+        title={previewAttachment?.title}
+        onClose={() => setPreviewAttachment(null)}
+      />
+    </>
+  );
+
+  // Interface de app no celular (tela < 768 px), com os mesmos dados e ações
+  if (isMobile && selectedCompanyId && currentUser) {
+    return (
+      <>
+        <MobileApp
+          currentUser={currentUser}
+          currentUserRole={currentUserRole}
+          isSystemAdmin={isSysAdmin}
+          companies={userOrganizations}
+          selectedCompanyId={selectedCompanyId}
+          onSelectCompany={(id) => {
+            setSelectedCompanyId(id);
+            setDb((prev) => ({ ...prev, currentCompanyId: id }));
+          }}
+          dre={currentDRE}
+          indicators={indicators}
+          alerts={proactiveAlerts}
+          revenues={companyRevenues}
+          expenses={companyExpenses}
+          revenueCategories={companyRevenueCategories}
+          expenseCategories={companyExpenseCategories}
+          clients={companyClients}
+          selectedMonth={selectedMonth}
+          onSelectMonth={(m) => setSelectedMonth(m)}
+          isLoading={isFinancialDataLoading}
+          onMarkReceived={handleMarkAsReceived}
+          onMarkPaid={handleMarkAsPaid}
+          onNewTransaction={(type) => handleOpenNewTransactionModal(type)}
+          onEditRevenue={(r) => setEditingRevenue(r)}
+          onEditExpense={(e) => setEditingExpense(e)}
+          assistant={
+            <AssistantWorkspace
+              compact
+              hideHeader
+              companyId={selectedCompanyId}
+              companyName={currentCompany.name}
+              currentUser={currentUser}
+              currentUserRole={currentUserRole}
+              expenseCategories={db.expenseCategories.filter((c) => c.company_id === selectedCompanyId)}
+              revenueCategories={db.revenueCategories.filter((c) => c.company_id === selectedCompanyId)}
+              costCenters={companyCostCenters}
+              clients={companyClients}
+              products={companyProducts}
+              bankAccounts={companyBankAccounts}
+              existingExpenses={companyExpenses}
+              existingRevenues={companyRevenues}
+              onPersistExpense={handlePersistExpenseFromAssistant}
+              onPersistRevenue={handlePersistRevenueFromAssistant}
+              onUndoTransaction={handleUndoAssistantTransaction}
+              onBankAccountCreated={handleAssistantBankAccountCreated}
+              onStatementBatchCommitted={handleStatementBatchCommitted}
+              onPreviewAttachment={(path, title) => setPreviewAttachment({ path, title })}
+            />
+          }
+          legacyContent={viewRouter}
+          legacyTitle={tabTitles[currentTab]}
+          onOpenLegacyTab={(tab) => setCurrentTab(tab)}
+          onUpdateUser={handleUpdateUser}
+          onLogout={handleLogout}
+          onUseDesktop={() => setLayoutPref('desktop')}
+        />
+        {sharedModals}
+      </>
+    );
+  }
+
+  return (
+    <div className="flex h-screen bg-[#F1F5F9] text-slate-900 overflow-hidden font-sans antialiased">
+      {/* Sidebar Navigation */}
+      <Sidebar
+        currentTab={currentTab}
+        onSelectTab={(tab) => setCurrentTab(tab)}
+        currentUser={currentUser}
+        isSystemAdmin={isSysAdmin}
+        currentUserRole={currentUserRole}
+        userOrganizations={userOrganizations}
+        activeOrganizationId={selectedCompanyId}
+        onSelectCompany={(id) => {
+          setSelectedCompanyId(id);
+          setDb((prev) => ({ ...prev, currentCompanyId: id }));
+        }}
+        onLogout={handleLogout}
+        isMobileOpen={isMobileNavOpen}
+        onCloseMobile={() => setIsMobileNavOpen(false)}
+      />
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+        {/* Top Header */}
+        <Header
+          companies={userOrganizations}
+          currentCompanyId={selectedCompanyId}
+          onSelectCompany={(id) => setSelectedCompanyId(id)}
+          selectedMonth={selectedMonth}
+          onSelectMonth={(m) => setSelectedMonth(m)}
+          onOpenNewTransactionModal={() => handleOpenNewTransactionModal('revenue')}
+          activeTabTitle={tabTitles[currentTab]}
+          currentUser={currentUser}
+          onLogout={handleLogout}
+          onNavigateSettings={() => setCurrentTab('settings')}
+          onUpdateUser={handleUpdateUser}
+          onOpenMobileNav={() => setIsMobileNavOpen(true)}
+          currentUserRole={currentUserRole}
+          isSystemAdmin={isSysAdmin}
+          // As telas que dependem de período já têm filtro próprio (sincronizado com o mesmo estado);
+          // as demais não dependem de mês. Desligado para não duplicar o filtro.
+          showPeriodFilter={false}
+        />
+
+        {/* View Router */}
+        <main className="flex-1 overflow-y-auto p-3 sm:p-6 bg-[#F1F5F9]">
+          {dataNotice && (
+            <div className="mb-4 flex items-start justify-between gap-3 p-3 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl text-xs" role="status">
+              <span>{dataNotice}</span>
+              <button type="button" onClick={() => setDataNotice(null)} className="font-bold text-blue-600 shrink-0" aria-label="Fechar aviso">
+                ✕
+              </button>
+            </div>
+          )}
+          {isFinancialDataLoading && (
+            <div className="mb-4 flex items-center gap-2 text-xs text-slate-500" role="status">
+              <div className="w-3.5 h-3.5 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
+              Carregando dados da empresa...
+            </div>
+          )}
+
+          {viewRouter}
+        </main>
+      </div>
+
+      {sharedModals}
+
       {/* Assistente de Lançamentos: botão flutuante "Lançar pelo chat" em todas as telas */}
       {selectedCompanyId && currentUser && (
         <AssistantDrawer
@@ -2592,13 +2683,15 @@ export default function App() {
         />
       )}
 
-      {/* Visualização segura de comprovantes anexados (bucket privado) */}
-      <AttachmentPreviewModal
-        isOpen={Boolean(previewAttachment)}
-        storagePath={previewAttachment?.path || null}
-        title={previewAttachment?.title}
-        onClose={() => setPreviewAttachment(null)}
-      />
+      {isSmallScreen && layoutPref === 'desktop' && (
+        <button
+          type="button"
+          onClick={() => setLayoutPref('auto')}
+          className="fixed left-3 bottom-3 z-50 px-4 min-h-11 rounded-full bg-slate-900 text-white text-xs font-bold shadow-lg"
+        >
+          Voltar para a versão app
+        </button>
+      )}
     </div>
   );
 }

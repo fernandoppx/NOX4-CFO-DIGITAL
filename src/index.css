@@ -44,3 +44,74 @@
 .pulse-glow {
   animation: pulseGlow 3s infinite ease-in-out;
 }
+
+/* ------------------------------------------------------------------ */
+/* Interface de celular (app): cores por tema                          */
+/* ------------------------------------------------------------------ */
+.nox-m {
+  --m-bg: #F1F5F9;
+  --m-card: #FFFFFF;
+  --m-card-border: transparent;
+  --m-text: #0F172A;
+  --m-muted: #475569;
+  --m-line: #F1F5F9;
+  --m-border: #E2E8F0;
+  --m-head: #0F172A;
+  --m-head-2: #1E293B;
+  --m-head-border: #334155;
+  --m-head-muted: #CBD5E1;
+  --m-chip: #EFF6FF;
+  --m-chip-ic: #2563EB;
+  --m-link: #2563EB;
+  --m-pos: #047857;
+  --m-pos-bg: #ECFDF5;
+  --m-neg: #B91C1C;
+  --m-neg-bg: #FEF2F2;
+  --m-warn-bg: #FFFBEB;
+  --m-warn-border: #FDE68A;
+  --m-warn-title: #78350F;
+  --m-warn-text: #78350F;
+  --m-warn-ic: #B45309;
+  --m-nav: #FFFFFF;
+  --m-nav-ic: #475569;
+  --m-nav-on: #2563EB;
+  --m-bar: #E2E8F0;
+  --m-saldo-var: #A7F3D0;
+  background: var(--m-bg);
+  color: var(--m-text);
+  color-scheme: light;
+}
+.nox-m.nox-dark {
+  --m-bg: #020617;
+  --m-card: #111827;
+  --m-card-border: #1F2937;
+  --m-text: #F1F5F9;
+  --m-muted: #94A3B8;
+  --m-line: #1F2937;
+  --m-border: #1F2937;
+  --m-head: #0B1220;
+  --m-head-2: #111827;
+  --m-head-border: #1F2937;
+  --m-head-muted: #94A3B8;
+  --m-chip: #172554;
+  --m-chip-ic: #93C5FD;
+  --m-link: #93C5FD;
+  --m-pos: #34D399;
+  --m-pos-bg: #052E1F;
+  --m-neg: #F87171;
+  --m-neg-bg: #2B0F12;
+  --m-warn-bg: #1C1405;
+  --m-warn-border: #78350F;
+  --m-warn-title: #FDE68A;
+  --m-warn-text: #FCD34D;
+  --m-warn-ic: #FBBF24;
+  --m-nav: #0B1220;
+  --m-nav-ic: #94A3B8;
+  --m-nav-on: #93C5FD;
+  --m-bar: #1F2937;
+  --m-saldo-var: #6EE7B7;
+  color-scheme: dark;
+}
+.nox-m .m-card { background: var(--m-card); border: 1px solid var(--m-card-border); }
+.nox-m .m-safe-top { padding-top: max(20px, env(safe-area-inset-top)); }
+.nox-m .m-safe-bottom { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
