@@ -23,6 +23,8 @@ interface NewTransactionModalProps {
   currentCompanyId: string;
   selectedCompanyId?: string;
   initialType?: 'revenue' | 'expense';
+  /** Cliente já escolhido ao abrir (ex.: "Nova receita" na ficha do cliente no app). */
+  initialClientId?: string;
   defaultStatus?: TransactionStatus | string;
   onAddRevenue: (rev: Omit<Revenue, 'id' | 'created_at'>) => Promise<boolean | void> | boolean | void;
   onAddExpense: (exp: Omit<Expense, 'id' | 'created_at'>) => Promise<boolean | void> | boolean | void;
@@ -96,6 +98,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
   currentCompanyId,
   selectedCompanyId,
   initialType = 'revenue',
+  initialClientId,
   defaultStatus,
   onAddRevenue,
   onAddExpense,
@@ -145,6 +148,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
     setTransactionType(initialType || 'revenue');
     setRevForm({
       ...emptyRevForm(t),
+      client_id: initialClientId || '',
       status: normalized ? (normalized === 'paid' ? 'received' : normalized) : 'pending',
     });
     setExpForm({
@@ -154,7 +158,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
     setErrorMessage(null);
     setIsSaving(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, initialType, defaultStatus]);
+  }, [isOpen, initialType, defaultStatus, initialClientId]);
 
   // Preenche categoria e centro padrão assim que as listas estiverem carregadas
   useEffect(() => {

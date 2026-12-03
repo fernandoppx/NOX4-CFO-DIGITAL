@@ -640,14 +640,16 @@ export default function App() {
   const [isNewTransactionModalOpen, setIsNewTransactionModalOpen] = useState<boolean>(false);
   const [newTransactionInitialType, setNewTransactionInitialType] = useState<'revenue' | 'expense'>('revenue');
   const [newTransactionDefaultStatus, setNewTransactionDefaultStatus] = useState<TransactionStatus | undefined>(undefined);
+  const [newTransactionClientId, setNewTransactionClientId] = useState<string | undefined>(undefined);
   
   // Edit Transaction State
   const [editingRevenue, setEditingRevenue] = useState<Revenue | null>(null);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
 
-  const handleOpenNewTransactionModal = (type: 'revenue' | 'expense' = 'revenue', status?: TransactionStatus) => {
+  const handleOpenNewTransactionModal = (type: 'revenue' | 'expense' = 'revenue', status?: TransactionStatus, clientId?: string) => {
     setNewTransactionInitialType(type);
     setNewTransactionDefaultStatus(status);
+    setNewTransactionClientId(clientId);
     setIsNewTransactionModalOpen(true);
   };
 
@@ -2487,6 +2489,7 @@ export default function App() {
         selectedCompanyId={selectedCompanyId}
         initialType={newTransactionInitialType}
         defaultStatus={newTransactionDefaultStatus}
+        initialClientId={newTransactionClientId}
         onAddRevenue={handleAddRevenue}
         onAddExpense={handleAddExpense}
         onManageCategories={() => setCurrentTab('settings')}
@@ -2552,7 +2555,7 @@ export default function App() {
           isLoading={isFinancialDataLoading}
           onMarkReceived={handleMarkAsReceived}
           onMarkPaid={handleMarkAsPaid}
-          onNewTransaction={(type) => handleOpenNewTransactionModal(type)}
+          onNewTransaction={(type, clientId) => handleOpenNewTransactionModal(type, undefined, clientId)}
           onEditRevenue={(r) => setEditingRevenue(r)}
           onEditExpense={(e) => setEditingExpense(e)}
           assistant={
@@ -2582,6 +2585,21 @@ export default function App() {
           legacyContent={viewRouter}
           legacyTitle={tabTitles[currentTab]}
           onOpenLegacyTab={(tab) => setCurrentTab(tab)}
+          previousDre={previousDRE}
+          cashFlowPeriods={cashFlowPeriods}
+          cashFlowMode={cashFlowViewMode}
+          onChangeCashFlowMode={(m) => setCashFlowViewMode(m)}
+          bankAccounts={companyBankAccounts}
+          budgets={companyBudgets}
+          onSaveBudget={handleSaveBudget}
+          products={companyProducts}
+          onAddProduct={handleAddProduct}
+          onUpdateProduct={handleUpdateProduct}
+          partners={companyPartners}
+          onAddPartner={handleAddPartner}
+          onUpdatePartner={handleUpdatePartner}
+          onAddClient={handleAddClient}
+          onUpdateClient={handleUpdateClient}
           onUpdateUser={handleUpdateUser}
           onLogout={handleLogout}
           onUseDesktop={() => setLayoutPref('desktop')}

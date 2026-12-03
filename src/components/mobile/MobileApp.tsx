@@ -8,25 +8,46 @@ import {
   Bell,
   CalendarDays,
   Camera,
+  ChartPie,
+  ChartColumn,
+  Package,
+  Pencil,
+  Settings,
+  Target,
+  TrendingUp,
+  UserCog,
+  Handshake,
+  CreditCard,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleQuestionMark,
   Eye,
   EyeOff,
   Home,
   List,
   LogOut,
+  Mail,
+  MessageCircle,
+  Monitor,
   MoreHorizontal,
+  Phone,
   Plus,
   Search,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import {
+  BankAccount,
+  Budget,
+  CashFlowPeriod,
   Client,
   Company,
   DREStatement,
+  Partner,
+  Product,
   Expense,
   ExpenseCategory,
   FinancialIndicators,
@@ -34,10 +55,23 @@ import {
   RevenueCategory,
   User,
 } from '../../types';
-import { formatCurrency, getTodayISO } from '../../lib/utils';
+import { formatCurrency, getTodayISO, parseDecimalInput } from '../../lib/utils';
 import { greetingFor, ThemePref, useThemePreference } from '../../lib/mobileUi';
 import { ProfilePhotoModal } from '../modals/ProfilePhotoModal';
 import type { NavTab } from '../layout/Sidebar';
+import {
+  CashFlowMode,
+  DreScreen,
+  Field,
+  FluxoScreen,
+  HeadButton,
+  OrcamentoScreen,
+  PrimaryButton,
+  ProdutosScreen,
+  Sheet,
+  SociosScreen,
+  Toggle,
+} from './MobileScreens';
 
 export interface MobileAlert {
   title: string;
@@ -45,7 +79,22 @@ export interface MobileAlert {
   severity?: string;
 }
 
-type Page = 'inicio' | 'lancamentos' | 'contas' | 'mais' | 'assistente' | 'legacy';
+type Page =
+  | 'inicio'
+  | 'lancamentos'
+  | 'contas'
+  | 'mais'
+  | 'assistente'
+  | 'gastos'
+  | 'clientes'
+  | 'dre'
+  | 'fluxo'
+  | 'orcamento'
+  | 'produtos'
+  | 'socios'
+  | 'legacy';
+
+const SUBPAGES: Page[] = ['gastos', 'clientes', 'dre', 'fluxo', 'orcamento', 'produtos', 'socios', 'legacy'];
 
 interface MobileAppProps {
   currentUser: User;
@@ -67,15 +116,30 @@ interface MobileAppProps {
   isLoading?: boolean;
   onMarkReceived: (revenueId: string) => void | Promise<void>;
   onMarkPaid: (expenseId: string) => void | Promise<void>;
-  onNewTransaction: (type: 'revenue' | 'expense') => void;
+  onNewTransaction: (type: 'revenue' | 'expense', clientId?: string) => void;
   onEditRevenue: (r: Revenue) => void;
   onEditExpense: (e: Expense) => void;
   /** O Assistente de Lançamentos já montado (modo compacto). */
   assistant: React.ReactNode;
-  /** Telas do sistema completo abertas pelo menu "Mais" (DRE, Fluxo de Caixa...). */
-  legacyContent: React.ReactNode;
-  legacyTitle: string;
-  onOpenLegacyTab: (tab: NavTab) => void;
+  /** Telas de administração (Equipe, Configurações, Plano) abertas dentro do app. */
+  legacyContent?: React.ReactNode;
+  legacyTitle?: string;
+  onOpenLegacyTab?: (tab: NavTab) => void;
+  previousDre?: DREStatement;
+  cashFlowPeriods?: CashFlowPeriod[];
+  cashFlowMode?: CashFlowMode;
+  onChangeCashFlowMode?: (m: CashFlowMode) => void;
+  bankAccounts?: BankAccount[];
+  budgets?: Budget[];
+  onSaveBudget?: (b: Budget) => void | Promise<void>;
+  products?: Product[];
+  onAddProduct?: (p: Omit<Product, 'id' | 'created_at'>) => void | Promise<void>;
+  onUpdateProduct?: (p: Product) => void | Promise<void>;
+  partners?: Partner[];
+  onAddPartner?: (p: Omit<Partner, 'id' | 'company_id' | 'created_at'>) => Promise<boolean | void> | boolean | void;
+  onUpdatePartner?: (p: Partner) => Promise<boolean | void> | boolean | void;
+  onAddClient?: (c: Omit<Client, 'id' | 'created_at'>) => void | Promise<unknown>;
+  onUpdateClient?: (c: Client) => void | Promise<unknown>;
   onUpdateUser: (u: User) => void;
   onLogout: () => void;
   onUseDesktop: () => void;
@@ -116,6 +180,11 @@ function shortMoney(v: number): string {
 
 function initials(name: string): string {
   return (name || '?').trim().charAt(0).toUpperCase();
+}
+
+/** Minúsculas e sem acento, para a busca achar "joao" em "João". */
+function norm(t: string): string {
+  return (t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
 const isOpenStatus = (s: string) => s === 'pending' || s === 'overdue';
@@ -161,6 +230,13 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
   const [busca, setBusca] = useState('');
   const [contasAba, setContasAba] = useState<'pagar' | 'receber'>('pagar');
   const [baixando, setBaixando] = useState<string | null>(null);
+  const [gastoCat, setGastoCat] = useState<string | null>(null);
+  const [clienteBusca, setClienteBusca] = useState('');
+  const [clienteFiltro, setClienteFiltro] = useState<'ativos' | 'todos'>('ativos');
+  const [clienteSel, setClienteSel] = useState<string | null>(null);
+  const [cliForm, setCliForm] = useState<null | { id?: string; name: string; phone: string; email: string; document: string; segment: string; mrr: string; active: boolean }>(null);
+  const [cliErro, setCliErro] = useState<string | null>(null);
+  const [cliSalvando, setCliSalvando] = useState(false);
 
   const today = getTodayISO();
   const company = companies.find((c) => c.id === selectedCompanyId);
@@ -205,16 +281,17 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
     return [...r, ...e].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
   }, [revenues, expenses, catName, clientName]);
 
+  const openLegacy = (tab: NavTab) => {
+    props.onOpenLegacyTab?.(tab);
+    go('legacy');
+  };
+
   const go = (p: Page) => {
     setPage(p);
     setSheet(null);
     window.scrollTo?.(0, 0);
   };
 
-  const openLegacy = (tab: NavTab) => {
-    props.onOpenLegacyTab(tab);
-    go('legacy');
-  };
 
   const statusLabel = (m: Mov) => {
     if (m.kind === 'revenue') return m.status === 'received' ? 'Recebido' : m.status === 'overdue' || (isOpenStatus(m.status) && m.raw.due_date < today) ? 'Vencido' : 'A receber';
@@ -363,7 +440,7 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
       <section className="mx-4 mt-4 m-card rounded-[20px] p-5 flex flex-col gap-3.5" aria-label="Resultado do mês">
         <div className="flex items-center justify-between">
           <h2 className="m-0 font-heading text-base font-bold">Resultado de {MONTHS[Number(selectedMonth.split('-')[1]) - 1]}</h2>
-          <button type="button" onClick={() => openLegacy('dre')} className="text-[13px] font-semibold text-[var(--m-link)] min-h-[44px]">
+          <button type="button" onClick={() => go('dre')} className="text-[13px] font-semibold text-[var(--m-link)] min-h-[44px]">
             Ver DRE
           </button>
         </div>
@@ -591,34 +668,393 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
     </div>
   );
 
+  // ---------------------------------------------------- Gastos por categoria
+  const mesDe = (e: Expense) => (e.competence_date || e.due_date || '').slice(0, 7);
+  const contaComoGasto = (e: Expense) => e.status !== 'cancelled' && !e.is_equity_movement;
+  const mesAnterior = shiftMonth(selectedMonth, -1);
+  const despesasDoMes = expenses.filter((e) => contaComoGasto(e) && mesDe(e) === selectedMonth);
+  const totalGastos = despesasDoMes.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const anteriorPorCat = new Map<string, number>();
+  expenses
+    .filter((e) => contaComoGasto(e) && mesDe(e) === mesAnterior)
+    .forEach((e) => anteriorPorCat.set(e.category_id || '-', (anteriorPorCat.get(e.category_id || '-') || 0) + Number(e.amount || 0)));
+  type CatGasto = { id: string; nome: string; total: number; qtd: number };
+  const catMap = new Map<string, CatGasto>();
+  despesasDoMes.forEach((e) => {
+    const id = e.category_id || '-';
+    const g = catMap.get(id) || { id, nome: catName.get(id) || 'Sem categoria', total: 0, qtd: 0 };
+    g.total += Number(e.amount || 0);
+    g.qtd += 1;
+    catMap.set(id, g);
+  });
+  const porCategoria: CatGasto[] = Array.from(catMap.values()).sort((x, y) => y.total - x.total);
+  const catAtual = gastoCat ? porCategoria.find((c) => c.id === gastoCat) : undefined;
+  const movsDaCategoria = movs.filter(
+    (m) => m.kind === 'expense' && ((m.raw as Expense).category_id || '-') === gastoCat && mesDe(m.raw as Expense) === selectedMonth
+  );
+  const variacao = (id: string, atual: number) => {
+    const ant = anteriorPorCat.get(id) || 0;
+    if (ant <= 0) return null;
+    return Math.round(((atual - ant) / ant) * 100);
+  };
+
+  const MonthNav = (
+    <div className="flex items-center gap-1 bg-[var(--m-head-2)] border border-[var(--m-head-border)] rounded-full">
+      <button type="button" aria-label="Mês anterior" onClick={() => onSelectMonth(shiftMonth(selectedMonth, -1))} className="w-10 h-10 flex items-center justify-center"><ChevronLeft className="w-4 h-4" /></button>
+      <span className="text-[13px] font-semibold capitalize whitespace-nowrap">{monthLabel(selectedMonth).replace(/ (\d{4})$/, '/$1').replace(/^(\S{3})\S*/, '$1')}</span>
+      <button type="button" aria-label="Próximo mês" onClick={() => onSelectMonth(shiftMonth(selectedMonth, 1))} className="w-10 h-10 flex items-center justify-center"><ChevronRight className="w-4 h-4" /></button>
+    </div>
+  );
+
+  const BackBtn: React.FC<{ onClick: () => void; label: string }> = ({ onClick, label }) => (
+    <button type="button" onClick={onClick} aria-label={label} className="w-11 h-11 -ml-2 flex items-center justify-center rounded-full shrink-0">
+      <ChevronLeft className="w-6 h-6" />
+    </button>
+  );
+
+  const Gastos = (
+    <div className="pb-28">
+      <header className="bg-[var(--m-head)] text-white px-5 pb-6 m-safe-top flex flex-col gap-4">
+        <div className="flex items-center gap-1 min-w-0">
+          <BackBtn onClick={() => (gastoCat ? setGastoCat(null) : go('mais'))} label={gastoCat ? 'Voltar para as categorias' : 'Voltar'} />
+          <h1 className="m-0 font-heading text-[20px] font-extrabold leading-tight break-words">{catAtual ? catAtual.nome : 'Gastos por categoria'}</h1>
+        </div>
+        <div className="self-start">{MonthNav}</div>
+        <div className="flex flex-col gap-1">
+          <span className="text-[13px] text-[var(--m-head-muted)]">{catAtual ? 'Gasto nesta categoria' : `Total de gastos em ${MONTHS[Number(selectedMonth.split('-')[1]) - 1]}`}</span>
+          <span className="font-heading text-[30px] leading-tight font-extrabold">{money(catAtual ? catAtual.total : totalGastos)}</span>
+          <span className="text-[13px] text-[var(--m-head-muted)]">
+            {catAtual
+              ? `${catAtual.qtd} ${catAtual.qtd === 1 ? 'lançamento' : 'lançamentos'} · ${totalGastos > 0 ? Math.round((catAtual.total / totalGastos) * 100) : 0}% dos gastos do mês`
+              : `${despesasDoMes.length} ${despesasDoMes.length === 1 ? 'lançamento' : 'lançamentos'} em ${porCategoria.length} ${porCategoria.length === 1 ? 'categoria' : 'categorias'}`}
+          </span>
+        </div>
+      </header>
+
+      {!gastoCat && porCategoria.length > 0 && (
+        <section className="mx-4 mt-4" aria-label="Categorias">
+          <div className="m-card rounded-[20px] overflow-hidden">
+            {porCategoria.map((c, i) => {
+              const pct = totalGastos > 0 ? (c.total / totalGastos) * 100 : 0;
+              const v = variacao(c.id, c.total);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => { setGastoCat(c.id); window.scrollTo?.(0, 0); }}
+                  className="w-full flex flex-col gap-2 px-4 py-3.5 text-left border-t first:border-t-0 border-[var(--m-line)]"
+                >
+                  <span className="flex items-center gap-3 w-full">
+                    <span className="w-8 h-8 rounded-[10px] bg-[var(--m-chip)] text-[var(--m-chip-ic)] flex items-center justify-center font-heading text-[13px] font-extrabold shrink-0">{i + 1}</span>
+                    <span className="flex-1 min-w-0 flex flex-col">
+                      <span className="text-[15px] font-semibold truncate">{c.nome}</span>
+                      <span className="text-xs text-[var(--m-muted)]">
+                        {Math.round(pct)}% · {c.qtd} {c.qtd === 1 ? 'lançamento' : 'lançamentos'}
+                        {v !== null && (
+                          <span className="font-bold" style={{ color: v > 0 ? 'var(--m-neg)' : 'var(--m-pos)' }}>
+                            {' '}· {v > 0 ? '↑' : v < 0 ? '↓' : ''}{Math.abs(v)}% vs mês anterior
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                    <span className="text-sm font-bold whitespace-nowrap">{money(c.total)}</span>
+                    <ChevronRight className="w-[18px] h-[18px] text-slate-400 shrink-0" />
+                  </span>
+                  <span className="block h-2 w-full rounded-full bg-[var(--m-line)] overflow-hidden" aria-hidden="true">
+                    <span className="block h-full rounded-full bg-blue-600" style={{ width: `${Math.max(2, pct)}%` }} />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {gastoCat && (
+        <section className="mx-4 mt-4" aria-label="Lançamentos da categoria">
+          <div className="m-card rounded-[20px] overflow-hidden">
+            {movsDaCategoria.map((m) => <MovRow key={m.id} m={m} onClick={() => openEdit(m)} />)}
+          </div>
+          {movsDaCategoria.length === 0 && <p className="mx-2 mt-6 text-center text-sm text-[var(--m-muted)]">Nenhum lançamento nesta categoria no mês.</p>}
+        </section>
+      )}
+
+      {!gastoCat && porCategoria.length === 0 && (
+        <p className="mx-6 mt-8 text-center text-sm text-[var(--m-muted)]">Nenhum gasto lançado neste mês.</p>
+      )}
+    </div>
+  );
+
+  // ----------------------------------------------------------------- Clientes
+  const ativo = (c: Client) => String(c.status || '').toLowerCase() === 'active';
+  const qCli = norm(clienteBusca.trim());
+  const clientesLista = clients
+    .filter((c) => (clienteFiltro === 'todos' || ativo(c)) && (!qCli || norm(c.name).includes(qCli)))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const receitasDoCliente = (id: string) => revenues.filter((r) => r.client_id === id && r.status !== 'cancelled');
+  const emAbertoCliente = (id: string) =>
+    receitasDoCliente(id).filter((r) => isOpenStatus(r.status)).reduce((s, r) => s + Number(r.net_amount || 0), 0);
+  const cliAtual = clienteSel ? clients.find((c) => c.id === clienteSel) : undefined;
+  const so = (t: string) => (t || '').replace(/\D/g, '');
+  const whatsLink = (tel: string) => {
+    const d = so(tel);
+    if (d.length < 10) return '';
+    return `https://wa.me/${d.length <= 11 ? `55${d}` : d}`;
+  };
+
+  const canEdit = !isViewer;
+  const abrirCliForm = (c?: Client) => {
+    setCliErro(null);
+    setCliForm(
+      c
+        ? { id: c.id, name: c.name || '', phone: c.phone || '', email: c.email || '', document: c.document || '', segment: c.segment || '', mrr: c.mrr ? String(c.mrr).replace('.', ',') : '', active: ativo(c) }
+        : { name: clienteBusca.trim(), phone: '', email: '', document: '', segment: '', mrr: '', active: true }
+    );
+  };
+  const salvarCliente = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cliForm) return;
+    if (!cliForm.name.trim()) return setCliErro('Informe o nome do cliente.');
+    setCliSalvando(true);
+    setCliErro(null);
+    const base = {
+      name: cliForm.name.trim(),
+      phone: cliForm.phone.trim(),
+      email: cliForm.email.trim(),
+      document: cliForm.document.trim(),
+      segment: cliForm.segment.trim() || undefined,
+      mrr: cliForm.mrr ? parseDecimalInput(cliForm.mrr) : undefined,
+      status: (cliForm.active ? 'active' : 'inactive') as Client['status'],
+    };
+    try {
+      if (cliForm.id) {
+        const orig = clients.find((c) => c.id === cliForm.id)!;
+        await props.onUpdateClient?.({ ...orig, ...base });
+      } else {
+        await props.onAddClient?.({ ...base, company_id: selectedCompanyId, contract_start_date: today });
+      }
+      setCliForm(null);
+    } catch {
+      setCliErro('Não foi possível salvar. Tente de novo.');
+    } finally {
+      setCliSalvando(false);
+    }
+  };
+
+  const ClienteForm = cliForm && (
+    <Sheet title={cliForm.id ? 'Editar cliente' : 'Novo cliente'} onClose={() => setCliForm(null)}>
+      <form onSubmit={salvarCliente} className="flex flex-col gap-4">
+        <Field label="Nome" required value={cliForm.name} onChange={(v) => setCliForm({ ...cliForm, name: v })} />
+        <Field label="Telefone / WhatsApp" type="tel" inputMode="tel" value={cliForm.phone} onChange={(v) => setCliForm({ ...cliForm, phone: v })} placeholder="(00) 00000-0000" />
+        <Field label="E-mail" type="email" inputMode="email" value={cliForm.email} onChange={(v) => setCliForm({ ...cliForm, email: v })} />
+        <Field label="CPF ou CNPJ" inputMode="numeric" value={cliForm.document} onChange={(v) => setCliForm({ ...cliForm, document: v })} />
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Segmento" value={cliForm.segment} onChange={(v) => setCliForm({ ...cliForm, segment: v })} placeholder="Ex.: Academia" />
+          <Field label="Mensalidade" inputMode="decimal" value={cliForm.mrr} onChange={(v) => setCliForm({ ...cliForm, mrr: v })} placeholder="0,00" />
+        </div>
+        <Toggle label="Cliente ativo" checked={cliForm.active} onChange={(v) => setCliForm({ ...cliForm, active: v })} />
+        {cliErro && <p className="m-0 text-sm font-semibold" style={{ color: 'var(--m-neg)' }}>{cliErro}</p>}
+        <PrimaryButton disabled={cliSalvando}>{cliSalvando ? 'Salvando…' : 'Salvar cliente'}</PrimaryButton>
+      </form>
+    </Sheet>
+  );
+
+  const ClienteDetalhe = cliAtual ? (() => {
+    const recs = receitasDoCliente(cliAtual.id);
+    const aberto = recs.filter((r) => isOpenStatus(r.status));
+    const vencido = aberto.filter((r) => r.due_date < today).reduce((s, r) => s + Number(r.net_amount || 0), 0);
+    const recebidoMes = recs
+      .filter((r) => r.status === 'received' && (r.received_date || r.competence_date || '').slice(0, 7) === selectedMonth)
+      .reduce((s, r) => s + Number(r.net_amount || 0), 0);
+    const movsCli = movs.filter((m) => m.kind === 'revenue' && (m.raw as Revenue).client_id === cliAtual.id).slice(0, 20);
+    const wa = whatsLink(cliAtual.phone);
+    const acoes = [
+      cliAtual.phone ? { label: 'Ligar', icon: <Phone className="w-5 h-5" />, href: `tel:${so(cliAtual.phone)}` } : null,
+      wa ? { label: 'WhatsApp', icon: <MessageCircle className="w-5 h-5" />, href: wa } : null,
+      cliAtual.email ? { label: 'E-mail', icon: <Mail className="w-5 h-5" />, href: `mailto:${cliAtual.email}` } : null,
+    ].filter(Boolean) as Array<{ label: string; icon: React.ReactNode; href: string }>;
+    return (
+      <div className="pb-28">
+        <header className="bg-[var(--m-head)] text-white px-5 pb-6 m-safe-top flex flex-col gap-4">
+          <div className="flex items-center gap-1">
+            <BackBtn onClick={() => setClienteSel(null)} label="Voltar para clientes" />
+            <span className="flex-1 text-[15px] font-semibold">Clientes</span>
+            {canEdit && props.onUpdateClient && <HeadButton onClick={() => abrirCliForm(cliAtual)} label="Editar cliente"><Pencil className="w-4 h-4" />Editar</HeadButton>}
+          </div>
+          <div className="flex items-center gap-3.5">
+            <span className="w-14 h-14 rounded-full bg-blue-600 flex items-center justify-center font-heading text-xl font-extrabold shrink-0">{initials(cliAtual.name)}</span>
+            <div className="flex-1 min-w-0 flex flex-col gap-1">
+              <h1 className="m-0 font-heading text-[20px] font-extrabold leading-tight break-words">{cliAtual.name}</h1>
+              <span className="text-[13px] text-[var(--m-head-muted)] truncate">{[cliAtual.segment, ativo(cliAtual) ? 'Ativo' : 'Inativo'].filter(Boolean).join(' · ')}</span>
+            </div>
+          </div>
+          {acoes.length > 0 && (
+            <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${acoes.length}, minmax(0, 1fr))` }}>
+              {acoes.map((a) => (
+                <a key={a.label} href={a.href} target={a.label === 'WhatsApp' ? '_blank' : undefined} rel="noreferrer" className="min-h-12 rounded-[14px] bg-[var(--m-head-2)] border border-[var(--m-head-border)] flex items-center justify-center gap-2 text-sm font-bold text-white no-underline">
+                  {a.icon}{a.label}
+                </a>
+              ))}
+            </div>
+          )}
+        </header>
+        <div className="mx-4 mt-4 grid grid-cols-2 gap-3">
+          <div className="m-card rounded-[20px] px-4 py-3.5 flex flex-col gap-0.5">
+            <span className="text-xs text-[var(--m-muted)]">Em aberto</span>
+            <span className="font-heading text-lg font-extrabold">{moneyShort(aberto.reduce((s, r) => s + Number(r.net_amount || 0), 0))}</span>
+            {vencido > 0 && <span className="text-xs font-bold" style={{ color: 'var(--m-neg)' }}>{moneyShort(vencido)} vencido</span>}
+          </div>
+          <div className="m-card rounded-[20px] px-4 py-3.5 flex flex-col gap-0.5">
+            <span className="text-xs text-[var(--m-muted)]">Recebido em {MONTHS[Number(selectedMonth.split('-')[1]) - 1]}</span>
+            <span className="font-heading text-lg font-extrabold" style={{ color: 'var(--m-pos)' }}>{moneyShort(recebidoMes)}</span>
+          </div>
+        </div>
+        {(cliAtual.document || cliAtual.email || cliAtual.phone || cliAtual.mrr || cliAtual.contract_value) && (
+          <section className="mx-4 mt-4" aria-label="Dados do cliente">
+            <div className="m-card rounded-[20px] overflow-hidden text-sm">
+              {[
+                ['Telefone', cliAtual.phone],
+                ['E-mail', cliAtual.email],
+                ['CPF/CNPJ', cliAtual.document],
+                ['Mensalidade', cliAtual.mrr ? money(Number(cliAtual.mrr)) : ''],
+                ['Valor do contrato', cliAtual.contract_value ? money(Number(cliAtual.contract_value)) : ''],
+              ]
+                .filter(([, v]) => v)
+                .map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-3 px-4 py-3 border-t first:border-t-0 border-[var(--m-line)]">
+                    <span className="text-[var(--m-muted)] shrink-0">{k}</span>
+                    <span className="font-semibold text-right break-all">{v}</span>
+                  </div>
+                ))}
+            </div>
+          </section>
+        )}
+        <section className="mx-4 mt-4" aria-label="Lançamentos do cliente">
+          <div className="flex items-center justify-between mx-1 mb-2">
+            <h2 className="m-0 text-[13px] font-bold text-[var(--m-muted)] uppercase tracking-wide">Lançamentos</h2>
+            {!isViewer && (
+              <button type="button" onClick={() => props.onNewTransaction('revenue', cliAtual.id)} className="min-h-10 px-3 rounded-[10px] text-[13px] font-bold bg-[var(--m-chip)] text-[var(--m-chip-ic)] flex items-center gap-1">
+                <Plus className="w-4 h-4" />Nova receita
+              </button>
+            )}
+          </div>
+          <div className="m-card rounded-[20px] overflow-hidden">
+            {movsCli.map((m) => <MovRow key={m.id} m={m} onClick={() => openEdit(m)} />)}
+          </div>
+          {movsCli.length === 0 && <p className="mx-2 mt-4 text-center text-sm text-[var(--m-muted)]">Nenhuma receita lançada para este cliente.</p>}
+        </section>
+      </div>
+    );
+  })() : null;
+
+  const Clientes = ClienteDetalhe || (
+    <div className="pb-28">
+      <header className="bg-[var(--m-head)] text-white px-5 pb-5 m-safe-top flex flex-col gap-4">
+        <div className="flex items-center gap-1">
+          <BackBtn onClick={() => go('mais')} label="Voltar" />
+          <h1 className="m-0 flex-1 font-heading text-[22px] font-extrabold">Clientes</h1>
+          {canEdit && props.onAddClient && <HeadButton onClick={() => abrirCliForm()} label="Novo cliente"><Plus className="w-4 h-4" />Novo</HeadButton>}
+        </div>
+        <label className="relative block">
+          <span className="sr-only">Buscar cliente pelo nome</span>
+          <Search className="w-[18px] h-[18px] text-slate-500 absolute left-3.5 top-[15px]" />
+          <input
+            type="search"
+            value={clienteBusca}
+            onChange={(e) => setClienteBusca(e.target.value)}
+            placeholder="Buscar cliente pelo nome"
+            autoComplete="off"
+            className="w-full h-12 rounded-[14px] pl-10 pr-3 bg-white text-slate-900 text-[15px] border-0 outline-none"
+          />
+        </label>
+      </header>
+      <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-1">
+        <div className="flex gap-2" role="group" aria-label="Filtro de clientes">
+          {([['ativos', 'Ativos'], ['todos', 'Todos']] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={clienteFiltro === id}
+              onClick={() => setClienteFiltro(id)}
+              className={`min-h-10 px-4 rounded-full text-sm font-semibold border ${
+                clienteFiltro === id ? 'bg-[var(--m-text)] text-[var(--m-bg)] border-[var(--m-text)]' : 'bg-[var(--m-card)] text-[var(--m-text)] border-[var(--m-border)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="text-[13px] text-[var(--m-muted)]">{clientesLista.length} {clientesLista.length === 1 ? 'cliente' : 'clientes'}</span>
+      </div>
+      {clientesLista.length > 0 && (
+        <section className="mx-4 mt-2" aria-label="Lista de clientes">
+          <div className="m-card rounded-[20px] overflow-hidden">
+            {clientesLista.map((c) => {
+              const aberto = emAbertoCliente(c.id);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => { setClienteSel(c.id); window.scrollTo?.(0, 0); }}
+                  className="w-full flex items-center gap-3 px-4 py-3 text-left border-t first:border-t-0 border-[var(--m-line)]"
+                >
+                  <span className="w-10 h-10 rounded-full bg-[var(--m-chip)] text-[var(--m-chip-ic)] flex items-center justify-center font-heading font-extrabold shrink-0">{initials(c.name)}</span>
+                  <span className="flex-1 min-w-0 flex flex-col gap-0.5">
+                    <span className="text-[15px] font-semibold truncate">{c.name}</span>
+                    <span className="text-xs text-[var(--m-muted)] truncate">{c.phone || c.email || c.segment || (ativo(c) ? 'Ativo' : 'Inativo')}</span>
+                  </span>
+                  {aberto > 0 && (
+                    <span className="flex flex-col items-end shrink-0">
+                      <span className="text-[11px] text-[var(--m-muted)]">em aberto</span>
+                      <span className="text-sm font-bold" style={{ color: 'var(--m-warn-title)' }}>{moneyShort(aberto)}</span>
+                    </span>
+                  )}
+                  <ChevronRight className="w-[18px] h-[18px] text-slate-400 shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+      {clientesLista.length === 0 && (
+        <p className="mx-6 mt-8 text-center text-sm text-[var(--m-muted)]">
+          {qCli ? `Nenhum cliente encontrado com "${clienteBusca.trim()}".` : clienteFiltro === 'ativos' ? 'Nenhum cliente ativo cadastrado.' : 'Nenhum cliente cadastrado.'}
+        </p>
+      )}
+    </div>
+  );
+
   // -------------------------------------------------------------------- Mais
+  // Curadoria do app: só o que ajuda no dia a dia dos lançamentos. DRE, fluxo de caixa,
+  // orçamento, sócios, equipe, configurações e plano ficam na versão de computador.
   const isOwner = currentUserRole === 'owner' || isSystemAdmin;
-  const secoes: Array<{ titulo: string; itens: Array<{ ic: string; nome: string; sub: string; onClick: () => void }> }> = [
+  const ic = 'w-5 h-5';
+  const secoes: Array<{ titulo: string; itens: Array<{ ic: React.ReactNode; nome: string; sub: string; onClick: () => void }> }> = [
     {
       titulo: 'Relatórios',
       itens: [
-        { ic: 'DRE', nome: 'DRE Gerencial', sub: 'Resultado do mês e comparação', onClick: () => openLegacy('dre') },
-        { ic: 'FC', nome: 'Fluxo de Caixa', sub: 'Saldo por conta e projeção', onClick: () => openLegacy('cashflow') },
-        { ic: 'GC', nome: 'Gastos por Categoria', sub: 'Para onde foi o dinheiro', onClick: () => openLegacy('expense_breakdown') },
+        { ic: <ChartColumn className={ic} />, nome: 'DRE do mês', sub: 'Receita, custos, despesas e lucro', onClick: () => go('dre') },
+        { ic: <TrendingUp className={ic} />, nome: 'Fluxo de caixa', sub: 'Saldo, entradas e saídas por período', onClick: () => go('fluxo') },
+        { ic: <ChartPie className={ic} />, nome: 'Gastos por categoria', sub: 'Para onde foi o dinheiro no mês', onClick: () => { setGastoCat(null); go('gastos'); } },
       ],
     },
     {
       titulo: 'Gestão',
       itens: [
-        { ic: 'CL', nome: 'Clientes', sub: 'Carteira e receita recorrente', onClick: () => openLegacy('clients') },
-        { ic: 'PS', nome: 'Produtos e Serviços', sub: 'Preço, custo e margem', onClick: () => openLegacy('products') },
-        { ic: 'OR', nome: 'Orçamento', sub: 'Teto por categoria', onClick: () => openLegacy('budget') },
-        { ic: 'SP', nome: 'Sócios e Patrimônio', sub: 'Pró-labore e distribuição', onClick: () => openLegacy('partners') },
+        { ic: <Users className={ic} />, nome: 'Clientes', sub: 'Buscar pelo nome, contato e valores em aberto', onClick: () => { setClienteSel(null); go('clientes'); } },
+        { ic: <Package className={ic} />, nome: 'Produtos e serviços', sub: 'Preço, custo e margem', onClick: () => go('produtos') },
+        { ic: <Target className={ic} />, nome: 'Orçamento', sub: 'Teto de gastos por categoria', onClick: () => go('orcamento') },
+        { ic: <Handshake className={ic} />, nome: 'Sócios', sub: 'Pró-labore e retiradas', onClick: () => go('socios') },
       ],
     },
     {
       titulo: 'Conta',
       itens: [
-        ...(isOwner ? [{ ic: 'EQ', nome: 'Equipe', sub: 'Usuários e permissões', onClick: () => openLegacy('team') }] : []),
-        { ic: 'CF', nome: 'Configurações', sub: 'Empresas, plano de contas, regras da IA', onClick: () => openLegacy('settings') },
-        ...(isOwner ? [{ ic: 'PL', nome: 'Plano e cobrança', sub: 'Assinatura e leituras com IA', onClick: () => openLegacy('billing') }] : []),
-        { ic: '?', nome: 'Ajuda e treinamentos', sub: 'Manual e suporte por WhatsApp', onClick: () => window.open('/ajuda.html', '_blank') },
-        { ic: 'PC', nome: 'Versão completa', sub: 'Abrir o layout do computador', onClick: props.onUseDesktop },
+        ...(isOwner ? [{ ic: <UserCog className={ic} />, nome: 'Equipe', sub: 'Usuários e permissões', onClick: () => openLegacy('team') }] : []),
+        { ic: <Settings className={ic} />, nome: 'Configurações', sub: 'Empresas, plano de contas, regras da IA', onClick: () => openLegacy('settings') },
+        ...(isOwner ? [{ ic: <CreditCard className={ic} />, nome: 'Plano e cobrança', sub: 'Assinatura e leituras com IA', onClick: () => openLegacy('billing') }] : []),
+        { ic: <CircleQuestionMark className={ic} />, nome: 'Ajuda e treinamentos', sub: 'Manual e suporte por WhatsApp', onClick: () => window.open('/ajuda.html', '_blank') },
+        { ic: <Monitor className={ic} />, nome: 'Versão de computador', sub: 'Abrir o layout completo do site', onClick: props.onUseDesktop },
       ],
     },
   ];
@@ -659,7 +1095,7 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
           <div className="m-card rounded-[20px] overflow-hidden">
             {s.itens.map((i) => (
               <button key={i.nome} type="button" onClick={i.onClick} className="w-full flex items-center gap-3.5 min-h-14 px-4 border-t first:border-t-0 border-[var(--m-line)] text-left">
-                <span className="w-9 h-9 rounded-[10px] bg-[var(--m-chip)] text-[var(--m-chip-ic)] flex items-center justify-center font-heading text-[13px] font-extrabold shrink-0">{i.ic}</span>
+                <span className="w-9 h-9 rounded-[10px] bg-[var(--m-chip)] text-[var(--m-chip-ic)] flex items-center justify-center shrink-0">{i.ic}</span>
                 <span className="flex-1 flex flex-col"><span className="text-[15px] font-semibold">{i.nome}</span><span className="text-xs text-[var(--m-muted)]">{i.sub}</span></span>
                 <ChevronRight className="w-[18px] h-[18px] text-slate-400" />
               </button>
@@ -691,20 +1127,52 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
     </div>
   );
 
+  const moneyFull = (v: number) => (hidden ? 'R$ ••••' : formatCurrency(v));
+  const voltarMais = () => go('mais');
+  const Dre = <DreScreen dre={dre} prev={props.previousDre} money={moneyFull} month={selectedMonth} onMonth={onSelectMonth} onBack={voltarMais} />;
+  const Fluxo = (
+    <FluxoScreen
+      periods={props.cashFlowPeriods || []}
+      mode={props.cashFlowMode || 'monthly'}
+      onMode={(m) => props.onChangeCashFlowMode?.(m)}
+      accounts={props.bankAccounts || []}
+      cashBalance={Number(indicators.cash_balance || 0)}
+      money={moneyFull}
+      month={selectedMonth}
+      onMonth={onSelectMonth}
+      onBack={voltarMais}
+    />
+  );
+  const Orcamento = (
+    <OrcamentoScreen
+      budgets={props.budgets || []}
+      categories={expenseCategories}
+      expenses={expenses}
+      money={moneyFull}
+      month={selectedMonth}
+      onMonth={onSelectMonth}
+      canEdit={canEdit}
+      onSave={props.onSaveBudget}
+      onBack={voltarMais}
+    />
+  );
+  const Produtos = <ProdutosScreen products={props.products || []} money={moneyFull} canEdit={canEdit} onAdd={props.onAddProduct} onUpdate={props.onUpdateProduct} onBack={voltarMais} />;
+  const Socios = <SociosScreen partners={props.partners || []} expenses={expenses} money={moneyFull} month={selectedMonth} onMonth={onSelectMonth} canEdit={canEdit} onAdd={props.onAddPartner} onUpdate={props.onUpdatePartner} onBack={voltarMais} />;
+
   const Legacy = (
     <div className="pb-28 min-h-[100dvh]">
       <header className="bg-[var(--m-head)] text-white px-3 pb-3 m-safe-top flex items-center gap-2 sticky top-0 z-20">
-        <button type="button" onClick={() => go('mais')} aria-label="Voltar" className="w-11 h-11 flex items-center justify-center rounded-full">
+        <button type="button" onClick={voltarMais} aria-label="Voltar" className="w-11 h-11 flex items-center justify-center rounded-full">
           <ChevronLeft className="w-6 h-6" />
         </button>
         <h1 className="m-0 font-heading text-lg font-extrabold truncate">{props.legacyTitle}</h1>
       </header>
-      <div className="p-3 bg-[#F1F5F9] text-slate-900 min-h-[60dvh]">{props.legacyContent}</div>
+      <div className="m-legacy px-3 py-4 bg-[#F1F5F9] text-slate-900 min-h-[60dvh]">{props.legacyContent}</div>
     </div>
   );
 
   const navItem = (id: Page, label: string, icon: React.ReactNode) => {
-    const on = page === id || (id === 'mais' && page === 'legacy');
+    const on = page === id || (id === 'mais' && SUBPAGES.includes(page));
     return (
       <button
         type="button"
@@ -726,7 +1194,15 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
       {page === 'contas' && Contas}
       {page === 'mais' && Mais}
       {page === 'assistente' && Assistente}
+      {page === 'gastos' && Gastos}
+      {page === 'clientes' && Clientes}
+      {page === 'dre' && Dre}
+      {page === 'fluxo' && Fluxo}
+      {page === 'orcamento' && Orcamento}
+      {page === 'produtos' && Produtos}
+      {page === 'socios' && Socios}
       {page === 'legacy' && Legacy}
+      {ClienteForm}
 
       {page !== 'assistente' && (
         <nav
