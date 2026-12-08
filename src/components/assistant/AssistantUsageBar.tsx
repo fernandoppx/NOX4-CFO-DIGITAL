@@ -71,30 +71,40 @@ export const AssistantUsageBar: React.FC<AssistantUsageBarProps> = ({ companyId,
   const limit = summary.franchiseLimit;
   const used = summary.franchiseUsed || 0;
   const showCredit = summary.isSystemAdmin && summary.provider === 'claude';
+  const isTrial = summary.franchisePlan === 'teste';
+  // Aviso discreto a partir de 80% da franquia.
+  const nearLimit = limit !== null && limit !== undefined && limit > 0 && used < limit && used >= limit * 0.8;
 
   const franchiseBlock =
     limit !== null && limit !== undefined ? (
-      <div aria-label="Franquia de leituras com IA do mês">
+      <div aria-label="Franquia de leituras com IA do ciclo">
         <div className="flex items-center justify-between gap-3 text-[11px] text-slate-600">
           <div className="flex items-center gap-1.5 min-w-0">
             <Gauge className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <span className="font-semibold text-slate-700 truncate">
-              Leituras com IA: {fmtInt(Math.min(used, limit))} de {fmtInt(limit)} neste mês
+              Leituras com IA: {fmtInt(Math.min(used, limit))} de {fmtInt(limit)} neste ciclo
             </span>
           </div>
           <span className="shrink-0 text-slate-500">renova em {fmtDate(summary.franchiseResetsAt)}</span>
         </div>
         <Bar remainingPct={limit > 0 ? ((limit - used) / limit) * 100 : 0} />
-        {used >= limit && (
+        {used >= limit ? (
           <p className="mt-1 text-[10px] text-rose-600">
-            Franquia do mês esgotada. Use "Novo Lançamento" ou importe uma planilha até a renovação.
+            {isTrial
+              ? 'Seu limite de leituras do período de teste acabou. Os lançamentos manuais continuam liberados.'
+              : 'Franquia do mês esgotada. Use "Novo Lançamento" ou importe uma planilha até a renovação.'}
           </p>
-        )}
+        ) : nearLimit ? (
+          <p className="mt-1 text-[10px] text-amber-700" role="status">
+            {limit - used === 1 ? 'Resta 1 leitura' : `Restam ${fmtInt(limit - used)} leituras`} com IA até{' '}
+            {fmtDate(summary.franchiseResetsAt)}. Os lançamentos manuais não contam.
+          </p>
+        ) : null}
       </div>
     ) : !showCredit ? (
       <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
         <Gauge className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-        <span>Leituras com IA neste mês: {fmtInt(used)} (sem limite)</span>
+        <span>Leituras com IA neste ciclo: {fmtInt(used)} (sem limite)</span>
       </div>
     ) : null;
 
