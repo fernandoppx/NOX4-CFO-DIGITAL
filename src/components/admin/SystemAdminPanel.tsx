@@ -17,6 +17,7 @@ import {
 import { Company, User } from '../../types';
 import { supabase } from '../../lib/supabase';
 import { EditCompanyModal } from '../settings/EditCompanyModal';
+import { AiUsageAdminSection } from './AiUsageAdminSection';
 
 interface SystemAdminPanelProps {
   currentUser: User;
@@ -281,6 +282,9 @@ export const SystemAdminPanel: React.FC<SystemAdminPanelProps> = ({
           A duração fica registrada na empresa para controle da equipe; o sistema não bloqueia o acesso sozinho ao fim do prazo.
         </p>
       </form>
+
+      {/* Consumo de IA por empresa (leituras, custo e limite próprio) */}
+      <AiUsageAdminSection />
 
       {/* All Platform Organizations Directory */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
