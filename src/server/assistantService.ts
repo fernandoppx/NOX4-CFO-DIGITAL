@@ -121,8 +121,15 @@ function formatErrorForLog(err: any): string {
 // formato do Gemini (contents/config/responseSchema); aqui elas são traduzidas
 // para a Messages API, e a resposta volta no formato { text } que o resto do
 // código já espera. Saída estruturada via ferramenta forçada (tool_choice).
+//
+// Ordem dos modelos (nomes trocáveis pelos Secrets do Supabase, sem mexer no código):
+//   1) CLAUDE_MODEL           (padrão: Claude Haiku)  — todas as leituras;
+//   2) CLAUDE_FALLBACK_MODEL  (padrão: Claude Sonnet) — só quando o Haiku falha
+//                                ou devolve a leitura incompleta;
+//   3) Gemini (GEMINI_MODEL / GEMINI_FALLBACK_MODEL)   — reserva final.
 // ---------------------------------------------------------------------------
-const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5-5';
+const DEFAULT_CLAUDE_MODEL = 'claude-haiku-5-5';
+const DEFAULT_CLAUDE_FALLBACK_MODEL = 'claude-sonnet-5-5';
 const CLAUDE_MIN_TIMEOUT_MS = 60000;
 
 export function isClaudeConfigured(): boolean {
@@ -133,7 +140,14 @@ export function claudeModelName(): string {
   return process.env.CLAUDE_MODEL?.trim() || DEFAULT_CLAUDE_MODEL;
 }
 
-/** Converte o schema do Gemini (Type.OBJECT, nullable...) em JSON Schema. */
+/** Modelo Claude de reserva. Use "none" no secret para desligar a reserva. */
+export function claudeFallbackModelName(): string | null {
+  const raw = process.env.CLAUDE_FALLBACK_MODEL?.trim();
+  if (raw && ['none', 'off', '0', 'false'].includes(raw.toLowerCase())) return null;
+  const model = raw || DEFAULT_CLAUDE_FALLBACK_MODEL;
+  return model === claudeModelName() ? null : model;
+}
+
 export function geminiSchemaToJsonSchema(schema: any): any {
   if (!schema || typeof schema !== 'object') return schema;
   const out: any = {};
@@ -215,7 +229,7 @@ const CLAUDE_PRICES_PER_MTOK: Record<string, { input: number; output: number; lo
 };
 
 export function estimateClaudeCostUsd(model: string, inputTokens: number, outputTokens: number): number {
-  const price = CLAUDE_PRICES_PER_MTOK[model] || CLAUDE_PRICES_PER_MTOK[DEFAULT_CLAUDE_MODEL];
+  const price = CLAUDE_PRICES_PER_MTOK[model] || CLAUDE_PRICES_PER_MTOK[DEFAULT_CLAUDE_FALLBACK_MODEL] // modelo desconhecido: estima pelo mais caro;
   const long = inputTokens > 100000 && price.longInput !== undefined;
   const inPrice = long ? price.longInput! : price.input;
   const outPrice = long ? price.longOutput! : price.output;
@@ -238,10 +252,23 @@ class ClaudeApiError extends Error {
   }
 }
 
-async function callClaude(params: { contents: any; config?: any; timeoutMs: number }): Promise<{ text: string }> {
+/** Leitura incompleta do Claude (cortada por limite de tokens ou sem a resposta estruturada). */
+export class ClaudeIncompleteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ClaudeIncompleteError';
+  }
+}
+
+async function callClaude(params: {
+  contents: any;
+  config?: any;
+  timeoutMs: number;
+  model?: string;
+}): Promise<{ text: string }> {
   const config = params.config || {};
   const body: any = {
-    model: claudeModelName(),
+    model: params.model || claudeModelName(),
     max_tokens: Number(process.env.CLAUDE_MAX_TOKENS || 8192),
     messages: geminiContentsToClaudeMessages(params.contents),
   };
@@ -288,9 +315,12 @@ async function callClaude(params: { contents: any; config?: any; timeoutMs: numb
       costUsd: estimateClaudeCostUsd(body.model, inputTokens, outputTokens),
     });
     const blocks: any[] = Array.isArray(data?.content) ? data.content : [];
+    if (data?.stop_reason === 'max_tokens') {
+      throw new ClaudeIncompleteError(`Claude "${body.model}" cortou a resposta (limite de tokens).`);
+    }
     if (hasSchema) {
       const tool = blocks.find((b) => b?.type === 'tool_use');
-      if (!tool) throw new Error('Claude não devolveu a resposta estruturada.');
+      if (!tool) throw new ClaudeIncompleteError('Claude não devolveu a resposta estruturada.');
       return { text: JSON.stringify(tool.input ?? {}) };
     }
     return { text: blocks.filter((b) => b?.type === 'text').map((b) => b.text).join('') };
@@ -361,26 +391,39 @@ export async function callGeminiWithResilience(params: {
   const failedModels = new Set<string>();
   const attemptErrors: any[] = [];
 
-  // Claude como principal quando configurado; Gemini (principal e reserva) vira reserva.
+  // Claude como principal quando configurado: Haiku -> Sonnet -> Gemini.
   if (isClaudeConfigured()) {
-    const claudeModel = claudeModelName();
-    const claudeDelays = [1500];
-    for (let attempt = 0; attempt <= claudeDelays.length; attempt++) {
-      try {
-        const res = await callClaude({ contents: params.contents, config: params.config, timeoutMs });
-        params.onModelUsed?.({ model: claudeModel, tier: 'principal' });
-        return res as any;
-      } catch (err: any) {
-        lastError = err;
-        attemptErrors.push(err);
-        failedModels.add(claudeModel);
-        console.warn(
-          `[Assistant AI] Claude "${claudeModel}" falhou (tentativa ${attempt + 1}/${claudeDelays.length + 1}): ${formatErrorForLog(err)}`
-        );
-        const transient = isTransientAiError(err) || err?.message === 'AI_TIMEOUT_CLAUDE';
-        // Erro não transitório (ex.: chave inválida, crédito esgotado): vai direto para o Gemini.
-        if (!transient) break;
-        if (attempt < claudeDelays.length) await sleepMs(claudeDelays[attempt]);
+    const claudeChain: Array<{ model: string; tier: 'principal' | 'fallback'; delays: number[] }> = [
+      { model: claudeModelName(), tier: 'principal', delays: [1500] },
+    ];
+    const claudeFallback = claudeFallbackModelName();
+    if (claudeFallback) claudeChain.push({ model: claudeFallback, tier: 'fallback', delays: [] });
+
+    chain: for (const step of claudeChain) {
+      for (let attempt = 0; attempt <= step.delays.length; attempt++) {
+        try {
+          const res = await callClaude({
+            contents: params.contents,
+            config: params.config,
+            timeoutMs,
+            model: step.model,
+          });
+          params.onModelUsed?.({ model: step.model, tier: step.tier });
+          return res as any;
+        } catch (err: any) {
+          lastError = err;
+          attemptErrors.push(err);
+          failedModels.add(step.model);
+          console.warn(
+            `[Assistant AI] Claude "${step.model}" falhou (tentativa ${attempt + 1}/${step.delays.length + 1}): ${formatErrorForLog(err)}`
+          );
+          // Chave inválida ou sem permissão: o outro modelo Claude falharia igual; vai direto para o Gemini.
+          if (err instanceof ClaudeApiError && (err.status === 401 || err.status === 403)) break chain;
+          const transient = isTransientAiError(err) || err?.message === 'AI_TIMEOUT_CLAUDE';
+          // Leitura incompleta ou erro não transitório: passa para o próximo modelo sem repetir.
+          if (!transient) break;
+          if (attempt < step.delays.length) await sleepMs(step.delays[attempt]);
+        }
       }
     }
     if (!params.ai) {
@@ -390,7 +433,7 @@ export async function callGeminiWithResilience(params: {
         lastModelError: formatErrorForLog(lastError),
       });
     }
-    console.warn('[Assistant AI] Claude indisponível; usando Gemini como reserva.');
+    console.warn('[Assistant AI] Claude indisponível; usando Gemini como reserva final.');
   }
 
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
