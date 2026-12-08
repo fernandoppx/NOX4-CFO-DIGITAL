@@ -896,3 +896,117 @@ describe('provedor Claude (conversão do formato Gemini)', () => {
     expect(geminiContentsToClaudeMessages('só texto')).toEqual([{ role: 'user', content: [{ type: 'text', text: 'só texto' }] }]);
   });
 });
+
+describe('cadeia de modelos Claude (Haiku -> Sonnet -> Gemini)', () => {
+  const okClaude = (model: string, input: any) =>
+    new Response(
+      JSON.stringify({
+        model,
+        stop_reason: 'tool_use',
+        usage: { input_tokens: 10, output_tokens: 5 },
+        content: [{ type: 'tool_use', name: 'responder', input }],
+      }),
+      { status: 200 }
+    );
+  const schemaConfig = { responseSchema: { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } } } };
+
+  const withEnv = async (env: Record<string, string | undefined>, fn: () => Promise<void>) => {
+    const saved: Record<string, string | undefined> = {};
+    for (const k of Object.keys(env)) {
+      saved[k] = process.env[k];
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+    try {
+      await fn();
+    } finally {
+      for (const k of Object.keys(saved)) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      vi.unstubAllGlobals();
+    }
+  };
+
+  it('usa o Haiku como padrão e o Sonnet como reserva quando não há secrets', async () => {
+    await withEnv({ CLAUDE_MODEL: undefined, CLAUDE_FALLBACK_MODEL: undefined }, async () => {
+      const { claudeModelName, claudeFallbackModelName } = await import('../../server/assistantService');
+      expect(claudeModelName()).toBe('claude-haiku-5-5');
+      expect(claudeFallbackModelName()).toBe('claude-sonnet-5-5');
+    });
+  });
+
+  it('lê os modelos dos secrets e permite desligar a reserva', async () => {
+    await withEnv({ CLAUDE_MODEL: 'modelo-x', CLAUDE_FALLBACK_MODEL: 'none' }, async () => {
+      const { claudeModelName, claudeFallbackModelName } = await import('../../server/assistantService');
+      expect(claudeModelName()).toBe('modelo-x');
+      expect(claudeFallbackModelName()).toBeNull();
+    });
+  });
+
+  it('cai no Sonnet quando o Haiku devolve a leitura incompleta', async () => {
+    await withEnv({ ANTHROPIC_API_KEY: 'k', CLAUDE_MODEL: undefined, CLAUDE_FALLBACK_MODEL: undefined }, async () => {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init: any) => {
+          const model = JSON.parse(init.body).model;
+          calls.push(model);
+          if (model === 'claude-haiku-5-5') {
+            return new Response(
+              JSON.stringify({ model, stop_reason: 'max_tokens', usage: {}, content: [{ type: 'text', text: '...' }] }),
+              { status: 200 }
+            );
+          }
+          return okClaude(model, { ok: true });
+        })
+      );
+      const { callGeminiWithResilience } = await import('../../server/assistantService');
+      let used: any = null;
+      const res: any = await callGeminiWithResilience({
+        ai: null as any,
+        contents: 'oi',
+        config: schemaConfig,
+        onModelUsed: (m) => (used = m),
+      });
+      expect(JSON.parse(res.text)).toEqual({ ok: true });
+      expect(calls).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5']);
+      expect(used).toEqual({ model: 'claude-sonnet-5-5', tier: 'fallback' });
+    });
+  });
+
+  it('não tenta o Sonnet quando a chave é inválida (401)', async () => {
+    await withEnv({ ANTHROPIC_API_KEY: 'k', CLAUDE_MODEL: undefined, CLAUDE_FALLBACK_MODEL: undefined }, async () => {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init: any) => {
+          calls.push(JSON.parse(init.body).model);
+          return new Response('{"error":"invalid x-api-key"}', { status: 401 });
+        })
+      );
+      const { callGeminiWithResilience } = await import('../../server/assistantService');
+      await expect(
+        callGeminiWithResilience({ ai: null as any, contents: 'oi', config: schemaConfig })
+      ).rejects.toBeTruthy();
+      expect(calls).toEqual(['claude-haiku-5-5']);
+    });
+  });
+
+  it('usa só o Haiku quando ele responde', async () => {
+    await withEnv({ ANTHROPIC_API_KEY: 'k', CLAUDE_MODEL: undefined, CLAUDE_FALLBACK_MODEL: undefined }, async () => {
+      const calls: string[] = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init: any) => {
+          const model = JSON.parse(init.body).model;
+          calls.push(model);
+          return okClaude(model, { ok: true });
+        })
+      );
+      const { callGeminiWithResilience } = await import('../../server/assistantService');
+      await callGeminiWithResilience({ ai: null as any, contents: 'oi', config: schemaConfig });
+      expect(calls).toEqual(['claude-haiku-5-5']);
+    });
+  });
+});
