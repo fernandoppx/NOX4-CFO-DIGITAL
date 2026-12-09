@@ -48,3 +48,13 @@ describe('getActivePromo', () => {
     expect(getActivePromo({ ...base, promo_price: 3000 }, new Date('2026-12-01'))).toBeNull();
   });
 });
+
+describe('Etapa 2: valores do checkout e usuários', () => {
+  it('calcula Pix, cartão 12x e parcela a partir do plano', async () => {
+    const { planCheckoutAmounts, planUsersLabel } = await import('../billingService');
+    const plan: any = { base_price: 80.83, annual_price: 970, annual_card_price: 1067, annual_card_installments: 12, billing_cycle: 'yearly', unlimited_users: true, included_users: 9999 };
+    expect(planCheckoutAmounts(plan)).toEqual({ monthly: 80.83, annualPix: 970, annualCard: 1067, installments: 12, installmentValue: 88.92 });
+    expect(planUsersLabel(plan)).toBe('Usuários ilimitados');
+    expect(planUsersLabel({ ...plan, unlimited_users: false, included_users: 2 })).toBe('2 usuários');
+  });
+});

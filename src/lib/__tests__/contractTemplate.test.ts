@@ -68,3 +68,47 @@ describe('contrato NOX4', () => {
     expect(loaded.getPageCount()).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe('contrato NOX4 v1.1 (Etapa 2)', () => {
+  const base = {
+    planName: 'NOX4 Essencial',
+    maxCompanies: 1,
+    includedUsers: 9999,
+    extraUserPrice: 0,
+    extraCompanyPrice: 99,
+    promo: null,
+    unlimitedUsers: true,
+  };
+
+  it('mensal no cartão, usuários ilimitados e bloqueio em 7 dias', () => {
+    const md = contractToMarkdown(
+      buildContract({ customer, purchase: { ...base, cycle: 'monthly', regularPrice: 97, paymentOption: 'card_monthly' } })
+    );
+    expect(md).toContain('Versão 1.1');
+    expect(md).toContain('1 empresa e usuários ilimitados');
+    expect(md).toContain('R$ 97,00 por mês, no cartão de crédito, cobrado automaticamente todo mês');
+    expect(md).not.toContain('Usuário adicional');
+    expect(md).not.toContain('Empresa adicional');
+    expect(md).toContain('atraso superior a 7 (sete) dias');
+    expect(md).not.toContain('10 (dez) dias');
+  });
+
+  it('anual no cartão em 12x explica a renovação', () => {
+    const md = contractToMarkdown(
+      buildContract({
+        customer,
+        purchase: { ...base, planName: 'NOX4 Grupo', maxCompanies: 3, cycle: 'yearly', regularPrice: 4367, paymentOption: 'card_12x', installments: 12 },
+      })
+    );
+    expect(md).toContain('R$ 4.367,00 por ano, no cartão de crédito em 12 parcelas de R$ 363,92');
+    expect(md).toContain('Empresa adicional: R$ 99,00 por mês');
+    expect(md).toContain('30 (trinta) dias antes do fim do período');
+  });
+
+  it('anual no Pix', () => {
+    const md = contractToMarkdown(
+      buildContract({ customer, purchase: { ...base, cycle: 'yearly', regularPrice: 970, paymentOption: 'pix_yearly' } })
+    );
+    expect(md).toContain('R$ 970,00 por ano, no Pix à vista, com renovação automática a cada ano');
+  });
+});
