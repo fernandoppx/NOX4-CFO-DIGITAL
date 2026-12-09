@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   AlertCircle,
   Users,
-  UserPlus,
   RefreshCw,
   Lock,
   QrCode,
@@ -18,7 +17,14 @@ import {
 import { NoxLogo } from '../brand/NoxLogo';
 import { Plan, User } from '../../types';
 import { supabase } from '../../lib/supabase';
-import { fetchPlanById, formatCurrencyBRL, AsaasStartCheckoutResponse, getActivePromo } from '../../lib/billingService';
+import {
+  fetchPlanById,
+  formatCurrencyBRL,
+  AsaasStartCheckoutResponse,
+  CheckoutPaymentOption,
+  planUsersLabel,
+  planCheckoutAmounts,
+} from '../../lib/billingService';
 import { formatBillingErrorMessage } from '../../lib/billingErrorMessages';
 
 // Conexão à Edge Function asaas-start-checkout
@@ -35,7 +41,7 @@ interface CheckoutViewProps {
 }
 
 /** Contrato de licença vigente (página pública em /contrato.html) */
-const CONTRACT_VERSION = '1.0';
+const CONTRACT_VERSION = '1.1';
 const CONTRACT_URL = '/contrato.html';
 
 // Utilitários de máscara
@@ -102,50 +108,6 @@ async function readFunctionErrorMessage(error: unknown): Promise<string | null> 
   }
 }
 
-/**
- * Estimativa da 1ª cobrança, com a mesma regra da Edge Function asaas-start-checkout:
- * o primeiro pagamento é proporcional de hoje até a data fixa de renovação do plano.
- */
-export function estimateFirstCharge(
-  cycleAmount: number,
-  isYearly: boolean,
-  renewalDay?: number | null,
-  renewalMonth?: number | null,
-  now: Date = new Date()
-): { amount: number; renewalDate: Date } | null {
-  if (!(cycleAmount > 0)) return null;
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(now);
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
-  const y = get('year');
-  const m = get('month');
-  const d = get('day');
-  const today = Date.UTC(y, m - 1, d);
-  const day = Number(renewalDay || 10);
-  const month = Number(renewalMonth || 1);
-  const dayMs = 86400000;
-  let renewal: number;
-  let previous: number;
-  if (!isYearly) {
-    const thisMonth = Date.UTC(y, m - 1, day);
-    renewal = today < thisMonth ? thisMonth : Date.UTC(y, m, day);
-    const r = new Date(renewal);
-    previous = Date.UTC(r.getUTCFullYear(), r.getUTCMonth() - 1, day);
-  } else {
-    const thisYear = Date.UTC(y, month - 1, day);
-    renewal = today < thisYear ? thisYear : Date.UTC(y + 1, month - 1, day);
-    previous = Date.UTC(new Date(renewal).getUTCFullYear() - 1, month - 1, day);
-  }
-  const cycleDays = Math.round((renewal - previous) / dayMs);
-  const remainingDays = Math.round((renewal - today) / dayMs);
-  if (cycleDays <= 0 || remainingDays <= 0) return null;
-  return {
-    amount: Math.round(cycleAmount * (remainingDays / cycleDays) * 100) / 100,
-    renewalDate: new Date(renewal),
-  };
-}
-
 export const CheckoutView: React.FC<CheckoutViewProps> = ({
   currentUser,
   selectedPlanId: propPlanId,
@@ -166,8 +128,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Forma de pagamento selecionada no checkout: 'BOLETO_PIX' ou 'CREDIT_CARD'
-  const [paymentMethod, setPaymentMethod] = useState<'BOLETO_PIX' | 'CREDIT_CARD'>('BOLETO_PIX');
+  // Forma de pagamento: mensal só cartão; anual Pix à vista ou cartão em 12x
+  const [paymentOption, setPaymentOption] = useState<CheckoutPaymentOption>('card_monthly');
 
   // Formulário - Coluna Esquerda: "DADOS DA EMPRESA"
   const [companyName, setCompanyName] = useState<string>('');
@@ -208,6 +170,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         setPlan(null);
       } else {
         setPlan(data);
+        setPaymentOption(data.billing_cycle === 'yearly' ? 'pix_yearly' : 'card_monthly');
       }
     } catch (err: any) {
       setErrorMessage(formatBillingErrorMessage(err, 'load'));
@@ -316,6 +279,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             // Versão do contrato aceita: a Edge Function registra data/hora do aceite
             // e envia o contrato por e-mail quando o pagamento é confirmado.
             acceptedContractVersion: CONTRACT_VERSION,
+            // Só a forma de pagamento; o valor sai do banco na Edge Function.
+            paymentOption,
           },
         }
       );
@@ -372,34 +337,44 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   };
 
   // Identificação do ciclo do plano a partir do banco de dados
-  const isYearly =
-    plan?.billing_cycle === 'yearly' ||
-    plan?.name?.toLowerCase().includes('anual') ||
-    Boolean(plan?.annual_price && plan.annual_price > 0 && plan.billing_cycle !== 'monthly');
+  const isYearly = plan?.billing_cycle === 'yearly';
+  const amounts = planCheckoutAmounts(plan);
+  const annualPixPrice = amounts.annualPix;
+  const annualCardPrice = amounts.annualCard;
+  const installments = amounts.installments;
+  const installmentValue = amounts.installmentValue;
+  const chargeAmount =
+    paymentOption === 'card_monthly' ? amounts.monthly : paymentOption === 'pix_yearly' ? annualPixPrice : annualCardPrice;
+  const planLabel = (plan?.name || '').replace(/\s+(Mensal|Anual)$/i, '');
+  const isPixResult = checkoutResult?.paymentOption
+    ? checkoutResult.paymentOption === 'pix_yearly'
+    : Boolean(checkoutResult?.pix?.payload);
 
-  // Valores reais do plano (carregados do banco, sem hardcoding)
-  const basePrice = plan?.base_price ?? (isYearly ? 89.90 : 109.90);
-  const annualPrice = plan?.annual_price ?? (isYearly ? 1078.80 : 0);
-  const annualMonthlyEquivalent = annualPrice > 0 ? annualPrice / 12 : basePrice;
-  // Promoção vigente (ex.: Black Friday). Informativo: o valor cobrado vem da Edge Function.
-  const promo = getActivePromo(plan);
-  const cycleAmount = plan
-    ? Number(promo ? promo.price : isYearly ? plan.annual_price ?? 0 : plan.base_price ?? 0)
-    : 0;
-  const firstCharge = plan
-    ? estimateFirstCharge(cycleAmount, Boolean(isYearly), (plan as any).renewal_day, (plan as any).renewal_month)
-    : null;
-  const renewalLabel = firstCharge
-    ? firstCharge.renewalDate.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', timeZone: 'UTC' })
-    : '';
-
-  // 8. VALOR:
-  // Mostrar o valor usando: data.plan.basePrice formatado em BRL.
-  // Não utilizar o valor previamente exibido pelo frontend para considerar a cobrança criada.
-  const responsePlanPrice = checkoutResult?.plan?.basePrice ?? checkoutResult?.plan?.base_price;
-  const pixFormattedPrice = typeof responsePlanPrice === 'number'
-    ? formatCurrencyBRL(responsePlanPrice)
-    : formatCurrencyBRL(isYearly ? (annualPrice || 1078.80) : (basePrice || 109.90));
+  // Depois de gerar a cobrança, confere a cada 5 s se a empresa já foi liberada.
+  useEffect(() => {
+    if (!checkoutResult?.success || !currentUser?.id) return;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (stopped) return;
+      try {
+        const { data } = await supabase
+          .from('organization_members')
+          .select('organization_id')
+          .eq('user_id', currentUser.id)
+          .limit(1);
+        if (data && data.length > 0 && typeof window !== 'undefined') {
+          stopped = true;
+          window.location.href = '/';
+        }
+      } catch {
+        // tenta de novo no próximo ciclo
+      }
+    }, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [checkoutResult?.success, currentUser?.id]);
 
   return (
     <div className="min-h-screen w-full bg-slate-950 text-slate-100 flex flex-col justify-between relative overflow-x-hidden font-sans">
@@ -485,8 +460,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 mt-1">
                 {checkoutResult?.success
-                  ? 'Realize o pagamento via Pix para concluir a assinatura.'
-                  : 'Informe os dados cadastrais da sua empresa para prosseguir com a assinatura.'}
+                  ? isPixResult
+                    ? 'Pague o Pix para concluir a assinatura.'
+                    : 'Pague com o cartão na página segura do Asaas para concluir a assinatura.'
+                  : 'Informe os dados da sua empresa e a forma de pagamento.'}
               </p>
             </div>
 
@@ -609,290 +586,221 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                   </div>
                 </div>
 
-                {/* FORMA DE PAGAMENTO (Boleto / Pix vs Cartão de crédito) */}
+                {/* FORMA DE PAGAMENTO */}
                 <div id="section-payment-method" className="pt-4 border-t border-slate-800 space-y-3">
                   <div>
                     <label className="block text-xs font-bold text-white tracking-wider uppercase">
                       FORMA DE PAGAMENTO
                     </label>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      Escolha como deseja realizar o pagamento
+                      {isYearly
+                        ? 'No plano anual, pague no Pix à vista ou no cartão em até 12x.'
+                        : 'O plano mensal é cobrado todo mês no cartão de crédito.'}
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* Opção Boleto / Pix */}
-                    <button
-                      id="btn-payment-method-pix"
-                      type="button"
-                      disabled={isSubmitting || !!checkoutResult?.success}
-                      onClick={() => setPaymentMethod('BOLETO_PIX')}
-                      className={`flex items-center gap-3 p-3.5 rounded-xl border text-left cursor-pointer transition-all ${
-                        paymentMethod === 'BOLETO_PIX'
-                          ? 'bg-blue-950/40 border-blue-500/80 ring-1 ring-blue-500/50 shadow-md'
-                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <div
-                        className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                          paymentMethod === 'BOLETO_PIX' ? 'border-blue-500' : 'border-slate-600'
-                        }`}
-                      >
-                        {paymentMethod === 'BOLETO_PIX' && (
-                          <div className="w-2 h-2 rounded-full bg-blue-500" />
-                        )}
+                  {isYearly ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {([
+                        {
+                          id: 'pix_yearly' as const,
+                          icon: <QrCode className="w-4 h-4 text-emerald-400" />,
+                          title: 'Pix à vista',
+                          price: formatCurrencyBRL(annualPixPrice),
+                          note: '2 meses grátis · renova sozinho todo ano',
+                        },
+                        {
+                          id: 'card_12x' as const,
+                          icon: <CreditCard className="w-4 h-4 text-blue-400" />,
+                          title: `Cartão em ${installments}x`,
+                          price: `${installments}x de ${formatCurrencyBRL(installmentValue)}`,
+                          note: `Total ${formatCurrencyBRL(annualCardPrice)} · 1 mês grátis`,
+                        },
+                      ]).map((opt) => (
+                        <button
+                          key={opt.id}
+                          id={opt.id === 'pix_yearly' ? 'btn-payment-method-pix' : 'btn-payment-method-credit-card'}
+                          type="button"
+                          disabled={isSubmitting || !!checkoutResult?.success}
+                          onClick={() => setPaymentOption(opt.id)}
+                          aria-pressed={paymentOption === opt.id}
+                          className={`flex items-start gap-3 p-3.5 rounded-xl border text-left cursor-pointer transition-all disabled:cursor-not-allowed ${
+                            paymentOption === opt.id
+                              ? 'bg-blue-950/40 border-blue-500/80 ring-1 ring-blue-500/50 shadow-md'
+                              : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div
+                            className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              paymentOption === opt.id ? 'border-blue-500' : 'border-slate-600'
+                            }`}
+                          >
+                            {paymentOption === opt.id && <div className="w-2 h-2 rounded-full bg-blue-500" />}
+                          </div>
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              {opt.icon}
+                              <span className="text-xs font-bold text-white">{opt.title}</span>
+                            </div>
+                            <div className="text-sm font-extrabold text-white">{opt.price}</div>
+                            <div className="text-[11px] text-slate-400">{opt.note}</div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3 p-3.5 rounded-xl border bg-blue-950/40 border-blue-500/80">
+                      <CreditCard className="w-4 h-4 text-blue-400 shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold text-white">Cartão de crédito, cobrança mensal</div>
+                        <div className="text-[11px] text-slate-400">
+                          Você digita o cartão na página segura do Asaas. As próximas mensalidades saem no mesmo cartão.
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <QrCode className="w-4 h-4 text-emerald-400" />
-                        <span className="text-xs font-bold text-white">Boleto / Pix</span>
-                      </div>
-                    </button>
-
-                    {/* Opção Cartão de crédito */}
-                    <button
-                      id="btn-payment-method-credit-card"
-                      type="button"
-                      disabled={isSubmitting || !!checkoutResult?.success}
-                      onClick={() => setPaymentMethod('CREDIT_CARD')}
-                      className={`flex items-center gap-3 p-3.5 rounded-xl border text-left cursor-pointer transition-all ${
-                        paymentMethod === 'CREDIT_CARD'
-                          ? 'bg-blue-950/40 border-blue-500/80 ring-1 ring-blue-500/50 shadow-md'
-                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <div
-                        className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                          paymentMethod === 'CREDIT_CARD' ? 'border-blue-500' : 'border-slate-600'
-                        }`}
-                      >
-                        {paymentMethod === 'CREDIT_CARD' && (
-                          <div className="w-2 h-2 rounded-full bg-blue-500" />
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <CreditCard className="w-4 h-4 text-blue-400" />
-                        <span className="text-xs font-bold text-white">Cartão de crédito</span>
-                      </div>
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-2 text-[11px] text-slate-500 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Seus dados são protegidos com isolamento estrito de segurança.</span>
+                  <span>Os dados do cartão são digitados no Asaas. O NOX4 não recebe nem guarda o número do cartão.</span>
                 </div>
               </div>
 
-              {/* COLUNA DIREITA: 
-                  Quando checkoutResult?.success === true: "PAGAMENTO VIA PIX"
-                  Caso contrário: "RESUMO DA ASSINATURA" (5 colunas em lg) */}
+              {/* COLUNA DIREITA: resumo antes de gerar a cobrança; pagamento depois */}
               <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800/90 rounded-2xl p-6 sm:p-7 shadow-xl space-y-5">
                 {checkoutResult?.success ? (
-                  /* ETAPA: PAGAMENTO VIA PIX */
                   <div className="space-y-5">
                     <div className="flex items-center gap-2.5 pb-4 border-b border-slate-800">
                       <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                        <QrCode className="w-4 h-4" />
+                        {isPixResult ? <QrCode className="w-4 h-4" /> : <CreditCard className="w-4 h-4" />}
                       </div>
                       <div>
                         <h2 className="text-base font-bold text-white tracking-tight">
-                          PAGAMENTO VIA PIX
+                          {isPixResult ? 'PAGAMENTO VIA PIX' : 'PAGAMENTO NO CARTÃO'}
                         </h2>
-                        <p className="text-[11px] text-slate-400">
-                          Cobrança gerada com sucesso
-                        </p>
+                        <p className="text-[11px] text-slate-400">Cobrança gerada com sucesso</p>
                       </div>
                     </div>
 
-                    {/* Resumo do Plano, Cobrança de Hoje e Próxima Cobrança */}
-                    {checkoutResult.firstPayment ? (
-                      <div className="space-y-3">
-                        {/* PAGAMENTO DE HOJE */}
-                        <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs uppercase font-bold text-slate-400 tracking-wider">
-                              PAGAMENTO DE HOJE
-                            </span>
-                            <span className="text-xs font-semibold text-emerald-400">
-                              {checkoutResult.plan?.name || plan.name}
-                            </span>
-                          </div>
-                          <div className="flex items-baseline justify-between pt-1">
-                            <span className="text-2xl font-extrabold text-white">
-                              {formatCurrencyBRL(checkoutResult.firstPayment.amount)}
-                            </span>
-                          </div>
-                          {checkoutResult.firstPayment.periodEnd && (
-                            <p className="text-xs text-slate-400 leading-relaxed pt-1.5 border-t border-slate-800/70">
-                              Valor proporcional referente ao período até{' '}
-                              <span className="font-semibold text-slate-200">
-                                {formatDateBR(checkoutResult.firstPayment.periodEnd)}
-                              </span>.
-                            </p>
-                          )}
-                        </div>
-
-                        {/* PRÓXIMA COBRANÇA */}
-                        {checkoutResult.recurring && (
-                          <div className="p-3.5 rounded-xl bg-slate-950/50 border border-slate-800/60 space-y-1 text-xs">
-                            <span className="uppercase font-bold text-slate-400 tracking-wider block text-[11px]">
-                              PRÓXIMA COBRANÇA
-                            </span>
-                            <div className="flex items-baseline justify-between">
-                              <span className="text-base font-bold text-white">
-                                {formatCurrencyBRL(checkoutResult.recurring.amount)}
-                              </span>
-                              {checkoutResult.recurring.nextDueDate && (
-                                <span className="text-slate-300">
-                                  em {formatDateBR(checkoutResult.recurring.nextDueDate)}
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-[11px] text-slate-400 block">
-                              {(checkoutResult.recurring.cycle === 'yearly' ||
-                                checkoutResult.billingCycle === 'yearly' ||
-                                isYearly)
-                                ? 'Ciclo anual'
-                                : 'Ciclo mensal'}
-                            </span>
-                          </div>
-                        )}
+                    {/* Valor de hoje e próximas cobranças */}
+                    <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2 text-xs">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="text-slate-400">Hoje</span>
+                        <span className="text-xl font-extrabold text-white">
+                          {checkoutResult.firstPayment?.installments && checkoutResult.firstPayment.installments > 1
+                            ? `${checkoutResult.firstPayment.installments}x de ${formatCurrencyBRL(checkoutResult.firstPayment.amount)}`
+                            : formatCurrencyBRL(checkoutResult.firstPayment?.amount ?? 0)}
+                        </span>
                       </div>
-                    ) : (
-                      /* Fallback para compatibilidade */
-                      <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs text-slate-400">Plano</span>
-                          <span className="text-xs font-bold text-white">
-                            {checkoutResult.plan?.name || plan.name}
-                          </span>
-                        </div>
-                        <div className="flex items-baseline justify-between pt-1 border-t border-slate-850">
-                          <span className="text-xs text-slate-400">Valor</span>
-                          <div className="flex items-baseline gap-1">
-                            <span className="text-xl font-extrabold text-white">
-                              {pixFormattedPrice}
-                            </span>
-                            <span className="text-[11px] text-slate-400">
-                              {isYearly ? '/ ano' : '/ mês'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                      {checkoutResult.firstPayment?.installments && checkoutResult.firstPayment.installments > 1 && (
+                        <p className="text-[11px] text-slate-400 text-right">
+                          Total de {formatCurrencyBRL(checkoutResult.firstPayment.totalAmount ?? 0)} no cartão
+                        </p>
+                      )}
+                      {checkoutResult.firstPayment?.periodEnd && (
+                        <p className="text-[11px] text-slate-400">
+                          Acesso até {formatDateBR(checkoutResult.firstPayment.periodEnd)}.{' '}
+                          {checkoutResult.recurring
+                            ? `Depois, ${formatCurrencyBRL(checkoutResult.recurring.amount)} ${
+                                checkoutResult.recurring.cycle === 'YEARLY' ? 'por ano' : 'por mês'
+                              }, cobrados automaticamente.`
+                            : 'Antes de terminar o ano, o NOX4 avisa para você renovar.'}
+                        </p>
+                      )}
+                    </div>
 
-                    {/* 9. STATUS: Aguardando pagamento enquanto PENDING */}
-                    <div className="flex items-center justify-between p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs">
-                      <span className="text-slate-300 font-semibold">Status:</span>
-                      <span id="payment-status-badge" className="inline-flex items-center gap-1.5 font-bold text-amber-400">
-                        <Clock className="w-3.5 h-3.5" />
-                        Aguardando pagamento
+                    {/* Aguardando pagamento */}
+                    <div className="flex items-center gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200">
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span id="checkout-waiting-payment">
+                        Aguardando pagamento. Esta tela atualiza sozinha quando o pagamento for confirmado.
                       </span>
                     </div>
 
-                    {/* 6. QR CODE PIX */}
-                    {checkoutResult.pix?.encodedImage && (
-                      <div className="flex flex-col items-center justify-center p-5 bg-white rounded-2xl border border-slate-700 shadow-inner space-y-3">
-                        <div className="text-center">
-                          <h3 className="text-sm font-bold text-slate-900">Escaneie o QR Code</h3>
-                          <p className="text-[11px] text-slate-600 mt-0.5">
-                            Abra o aplicativo do seu banco e escaneie o código para realizar o pagamento.
-                          </p>
-                        </div>
-                        <div className="p-2 bg-white rounded-xl shadow-md border border-slate-200">
+                    {/* PIX */}
+                    {isPixResult && checkoutResult.pix?.encodedImage && (
+                      <div className="flex justify-center">
+                        <div className="p-3 bg-white rounded-xl">
                           <img
                             id="pix-qr-code-img"
                             src={`data:image/png;base64,${checkoutResult.pix.encodedImage}`}
                             alt="QR Code Pix"
-                            className="w-48 h-48 object-contain"
+                            className="w-48 h-48"
                           />
                         </div>
                       </div>
                     )}
 
-                    {/* 7. PIX COPIA E COLA */}
-                    {checkoutResult.pix?.payload && (
+                    {isPixResult && checkoutResult.pix?.payload && (
                       <div className="space-y-2">
                         <div className="flex items-center justify-between">
                           <label htmlFor="pix-payload-input" className="text-xs font-semibold text-slate-300">
-                            PIX COPIA E COLA
+                            Pix Copia e Cola
                           </label>
                           {isPixCopied && (
                             <span id="pix-copied-message" className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Código Pix copiado.
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Copiado
                             </span>
                           )}
                         </div>
-                        <div className="relative">
-                          <input
-                            id="pix-payload-input"
-                            type="text"
-                            readOnly
-                            value={checkoutResult.pix.payload}
-                            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 text-xs font-mono select-all focus:outline-none focus:border-blue-500"
-                          />
-                        </div>
+                        <input
+                          id="pix-payload-input"
+                          type="text"
+                          readOnly
+                          value={checkoutResult.pix.payload}
+                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 text-[11px] font-mono"
+                        />
                         <button
                           id="btn-copy-pix"
                           type="button"
                           onClick={() => handleCopyPix(checkoutResult.pix!.payload!)}
-                          className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-semibold text-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                          className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                         >
-                          <Copy className="w-4 h-4 text-emerald-400" />
-                          <span>{isPixCopied ? 'Código Pix copiado.' : 'COPIAR CÓDIGO PIX'}</span>
+                          <Copy className="w-4 h-4" />
+                          <span>Copiar código Pix</span>
                         </button>
                       </div>
                     )}
 
-                    {/* 12. SEM PIX AINDA */}
-                    {(!checkoutResult.pix || (!checkoutResult.pix.encodedImage && !checkoutResult.pix.payload)) && (
-                      <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-500/20 text-center space-y-3">
-                        <div className="w-10 h-10 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center mx-auto">
-                          <RefreshCw className={`w-5 h-5 ${isSubmitting ? 'animate-spin' : ''}`} />
-                        </div>
-                        <div>
-                          <p id="pix-pending-message" className="text-xs font-semibold text-white">
-                            Assinatura criada. Estamos gerando sua cobrança.
-                          </p>
-                          <p className="text-[11px] text-slate-400 mt-1">
-                            Aguarde alguns instantes e atualize para visualizar o QR Code Pix.
-                          </p>
-                        </div>
+                    {/* CARTÃO: página segura do Asaas */}
+                    {!isPixResult && (
+                      <div className="space-y-2">
                         <button
-                          id="btn-refresh-pix"
+                          id="btn-pay-with-card"
                           type="button"
-                          disabled={isSubmitting}
-                          onClick={() => handleContinueToPayment()}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-bold text-white transition-all cursor-pointer"
+                          disabled={!checkoutResult.invoiceUrl}
+                          onClick={() => window.open(checkoutResult.invoiceUrl!, '_blank', 'noopener,noreferrer')}
+                          className="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
                         >
-                          <RefreshCw className={`w-3.5 h-3.5 ${isSubmitting ? 'animate-spin' : ''}`} />
-                          <span>ATUALIZAR</span>
+                          <CreditCard className="w-4 h-4" />
+                          <span>Pagar com cartão</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
                         </button>
+                        <p className="text-[11px] text-slate-400 text-center">
+                          Abre a página de pagamento do Asaas numa nova aba. Depois de pagar, volte para esta tela.
+                        </p>
                       </div>
                     )}
 
-                    {/* 11. INVOICE URL */}
-                    {checkoutResult.invoiceUrl && (
+                    {isPixResult && checkoutResult.invoiceUrl && (
                       <button
                         id="btn-open-invoice"
                         type="button"
-                        onClick={() => window.open(checkoutResult.invoiceUrl, '_blank', 'noopener,noreferrer')}
-                        className="w-full py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer"
+                        onClick={() => window.open(checkoutResult.invoiceUrl!, '_blank', 'noopener,noreferrer')}
+                        className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                       >
-                        <ExternalLink className="w-3.5 h-3.5 text-blue-400" />
-                        <span>ABRIR COBRANÇA</span>
+                        <ExternalLink className="w-4 h-4" />
+                        <span>Abrir cobrança</span>
                       </button>
                     )}
 
-                    {/* 10. AVISO IMPORTANTE */}
                     <div className="pt-2 text-center">
                       <p id="checkout-pix-notice" className="text-[11px] text-slate-400 leading-relaxed">
-                        Após a confirmação do pagamento, sua empresa será criada automaticamente.
+                        Assim que o pagamento for confirmado, sua empresa é criada e o contrato chega no e-mail de cobrança.
                       </p>
                     </div>
 
-                    {/* Voltar / Re-editar */}
                     <div className="text-center pt-2 border-t border-slate-800">
                       <button
                         id="btn-edit-checkout-data"
@@ -903,178 +811,98 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                         }}
                         className="text-xs text-slate-400 hover:text-white transition-colors cursor-pointer"
                       >
-                        Editar dados da empresa
+                        Editar dados ou forma de pagamento
                       </button>
                     </div>
                   </div>
                 ) : (
-                  /* ETAPA INICIAL: RESUMO DA ASSINATURA */
                   <div className="space-y-6">
                     <div className="flex items-center gap-2.5 pb-4 border-b border-slate-800">
                       <div className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
                         <CreditCard className="w-4 h-4" />
                       </div>
                       <div>
-                        <h2 className="text-base font-bold text-white tracking-tight">
-                          RESUMO DA ASSINATURA
-                        </h2>
-                        <p className="text-[11px] text-slate-400">
-                          Valores consultados diretamente na base oficial
-                        </p>
+                        <h2 className="text-base font-bold text-white tracking-tight">RESUMO DA ASSINATURA</h2>
+                        <p className="text-[11px] text-slate-400">Valores consultados diretamente na base oficial</p>
                       </div>
                     </div>
 
-                    {/* Linhas de Detalhe */}
                     <div className="space-y-3.5 text-xs">
-                      {/* Plano Escolhido */}
                       <div className="flex items-center justify-between">
                         <span className="text-slate-400">Plano</span>
-                        <span className="font-bold text-white text-sm">{plan.name}</span>
+                        <span className="font-bold text-white text-sm">{planLabel}</span>
                       </div>
-
-                      {/* Ciclo do Plano */}
                       <div className="flex items-center justify-between">
                         <span className="text-slate-400">Ciclo</span>
-                        <span className="font-bold text-white">
-                          {isYearly ? 'Anual' : 'Mensal'}
+                        <span className="font-bold text-white">{isYearly ? 'Anual' : 'Mensal'}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Pagamento</span>
+                        <span className="font-medium text-slate-200 text-right">
+                          {paymentOption === 'card_monthly'
+                            ? 'Cartão de crédito, todo mês'
+                            : paymentOption === 'pix_yearly'
+                              ? 'Pix à vista, uma vez por ano'
+                              : `Cartão de crédito em ${installments}x`}
                         </span>
                       </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Início</span>
+                        <span className="font-medium text-slate-200">Hoje, assim que o pagamento for confirmado</span>
+                      </div>
 
-                      {/* Preço de acordo com o plano */}
-                      {!isYearly ? (
-                        <>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400">Valor</span>
-                            <span className="font-semibold text-slate-200">
-                              {formatCurrencyBRL(plan.base_price ?? 109.90)}/mês
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400">Cobrança</span>
-                            <span className="font-medium text-slate-300">Cobrança recorrente mensal.</span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400">Vencimento</span>
-                            <span className="font-medium text-slate-300">Vencimentos recorrentes no dia {(plan as any).renewal_day || 10}.</span>
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400">Valor equivalente</span>
-                            <span className="font-semibold text-slate-200">
-                              {formatCurrencyBRL(plan.base_price ?? (plan.annual_price ? plan.annual_price / 12 : 89.90))}/mês equivalente
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400">Valor cobrado anualmente</span>
-                            <span className="font-semibold text-slate-200">
-                              {formatCurrencyBRL(plan.annual_price ?? 1078.80)} cobrado anualmente
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className="text-slate-400">Renovação</span>
-                            <span className="font-medium text-slate-300">Renovação anual em {renewalLabel || '10 de janeiro'}.</span>
-                          </div>
-                        </>
-                      )}
-
-                      {promo && (
-                        <div className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-amber-400/10 border border-amber-400/30">
-                          <span className="text-amber-300 font-bold">{promo.label} (-{promo.percentOff}%)</span>
-                          <span className="text-right text-amber-100">
-                            {isYearly
-                              ? `${formatCurrencyBRL(promo.price)} no 1º ano`
-                              : `${formatCurrencyBRL(promo.price)}/mês nos ${promo.cycles} primeiros meses`}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* CIAs Incluídas */}
                       <div className="flex items-center justify-between pt-1">
                         <span className="text-slate-400 flex items-center gap-1.5">
                           <Building2 className="w-3.5 h-3.5 text-blue-400" />
-                          Empresas (CIAs) incluídas
+                          Empresas incluídas
                         </span>
                         <span className="font-semibold text-white">
-                          {plan.max_organizations} {plan.max_organizations === 1 ? 'CIA' : 'CIAs'}
+                          {plan.max_organizations} {plan.max_organizations === 1 ? 'empresa' : 'empresas'}
                         </span>
                       </div>
-
-                      {/* Usuários Incluídos */}
                       <div className="flex items-center justify-between">
                         <span className="text-slate-400 flex items-center gap-1.5">
                           <Users className="w-3.5 h-3.5 text-emerald-400" />
-                          Usuários incluídos
+                          Usuários
                         </span>
-                        <span className="font-semibold text-white">
-                          {plan.included_users} {plan.included_users === 1 ? 'usuário' : 'usuários'}
-                        </span>
+                        <span className="font-semibold text-white">{planUsersLabel(plan).replace('Usuários ilimitados', 'Ilimitados')}</span>
                       </div>
-
-                      {/* Preço por Usuário Adicional */}
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-400 flex items-center gap-1.5">
-                          <UserPlus className="w-3.5 h-3.5 text-amber-400" />
-                          Usuário adicional
-                        </span>
-                        <span className="font-semibold text-slate-200">
-                          {formatCurrencyBRL(plan.extra_user_price)} / mês
-                        </span>
-                      </div>
-
-                      <div className="pt-2">
-                        <p className="text-[10px] text-slate-500 italic">
-                          * Usuários adicionais só são cobrados caso você adicione membros acima do limite na área de Equipe.
-                        </p>
-                      </div>
+                      {plan.ai_monthly_readings ? (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-400">Leituras com IA</span>
+                          <span className="font-semibold text-white">
+                            {plan.ai_monthly_readings.toLocaleString('pt-BR')} por mês
+                          </span>
+                        </div>
+                      ) : null}
+                      {plan.extra_company_price && plan.max_organizations > 1 ? (
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-400">Empresa adicional</span>
+                          <span className="font-semibold text-slate-200">{formatCurrencyBRL(plan.extra_company_price)} / mês</span>
+                        </div>
+                      ) : null}
                     </div>
 
-                    {/* TOTAL INICIAL */}
+                    {/* TOTAL */}
                     <div className="pt-4 border-t border-slate-800 space-y-1">
                       <div className="flex items-baseline justify-between">
-                        <span className="text-xs uppercase font-bold text-slate-400 tracking-wider">
-                          Total Inicial
-                        </span>
-                        <div className="text-right">
-                          {promo && (
-                            <div className="text-[11px] text-slate-500 line-through">
-                              {formatCurrencyBRL(promo.regularPrice)}
-                            </div>
-                          )}
-                          {!isYearly ? (
-                            <div className="flex items-baseline gap-1">
-                              <span className="text-2xl font-extrabold text-white">
-                                {formatCurrencyBRL(promo ? promo.price : plan.base_price ?? 109.90)}
-                              </span>
-                              <span className="text-[11px] text-slate-400">/ mês</span>
-                            </div>
-                          ) : (
-                            <div className="flex items-baseline gap-1">
-                              <span className="text-2xl font-extrabold text-white">
-                                {formatCurrencyBRL(promo ? promo.price : plan.annual_price ?? 1078.80)}
-                              </span>
-                              <span className="text-[11px] text-slate-400">/ ano</span>
-                            </div>
-                          )}
+                        <span className="text-xs uppercase font-bold text-slate-400 tracking-wider">Total hoje</span>
+                        <div className="flex items-baseline gap-1">
+                          <span id="checkout-total" className="text-2xl font-extrabold text-white">
+                            {paymentOption === 'card_12x'
+                              ? `${installments}x de ${formatCurrencyBRL(installmentValue)}`
+                              : formatCurrencyBRL(chargeAmount)}
+                          </span>
+                          {paymentOption === 'card_monthly' && <span className="text-[11px] text-slate-400">/ mês</span>}
                         </div>
                       </div>
                       <p className="text-[11px] text-slate-500 text-right">
-                        {promo
-                          ? isYearly
-                            ? `Depois do 1º ano, ${formatCurrencyBRL(promo.regularPrice)}/ano`
-                            : `A partir do ${promo.cycles + 1}º mês, ${formatCurrencyBRL(promo.regularPrice)}/mês`
-                          : !isYearly
-                          ? 'Cobrança recorrente mensal'
-                          : 'Cobrança recorrente anual'}
+                        {paymentOption === 'card_monthly'
+                          ? 'Cobrança automática todo mês no mesmo cartão.'
+                          : paymentOption === 'pix_yearly'
+                            ? 'Renova sozinho daqui a 1 ano, com um novo Pix.'
+                            : `Total de ${formatCurrencyBRL(annualCardPrice)}. Daqui a 1 ano, o NOX4 avisa para renovar.`}
                       </p>
-                      {firstCharge && firstCharge.amount < cycleAmount && (
-                        <div id="checkout-first-charge" className="mt-2 p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-[11px] text-slate-300">
-                          <strong className="text-white">1ª cobrança hoje: {formatCurrencyBRL(firstCharge.amount)}</strong>{' '}
-                          (proporcional de hoje até {renewalLabel}). A partir daí, {formatCurrencyBRL(cycleAmount)}
-                          {isYearly ? '/ano' : '/mês'}. O valor exato aparece na próxima tela, antes do pagamento.
-                        </div>
-                      )}
                     </div>
 
                     {/* Aceite do contrato */}
@@ -1103,7 +931,6 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                       </span>
                     </label>
 
-                    {/* 3. Botão CONTINUAR PARA PAGAMENTO */}
                     <div className="pt-2">
                       <button
                         id="btn-continue-to-payment"
@@ -1116,21 +943,20 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                             <RefreshCw className="w-4 h-4 animate-spin" />
                             <span>Gerando sua cobrança...</span>
                           </>
-                        ) : paymentMethod === 'BOLETO_PIX' ? (
+                        ) : paymentOption === 'pix_yearly' ? (
                           <>
                             <QrCode className="w-4 h-4" />
-                            <span>Continuar para Pagamento via Pix</span>
+                            <span>Gerar Pix</span>
                           </>
                         ) : (
                           <>
                             <CreditCard className="w-4 h-4" />
-                            <span>Continuar para Pagamento via Cartão</span>
+                            <span>Continuar para o pagamento no cartão</span>
                           </>
                         )}
                       </button>
                     </div>
 
-                    {/* Link de troca de plano */}
                     <div className="text-center pt-2">
                       <p className="text-xs text-slate-400">
                         Para trocar mensal por anual ou vice-versa,{' '}
@@ -1139,7 +965,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                           onClick={onNavigateToPlans}
                           className="text-blue-400 hover:text-blue-300 underline font-medium cursor-pointer"
                         >
-                          volte para os planos e escolha outro plano
+                          volte para os planos
                         </button>
                         .
                       </p>
@@ -1159,4 +985,3 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     </div>
   );
 };
-

@@ -1,6 +1,6 @@
 # Contrato de Licença de Uso do Software NOX4
 
-**Versão 1.0, de 23 de novembro de 2026**
+**Versão 1.1, de 9 de dezembro de 2026**
 
 ## Partes
 
@@ -20,9 +20,9 @@ O aceite eletrônico no checkout, registrado com data, hora, endereço IP, e-mai
 
 ## 2. Planos, limites e preço
 
-2.1. A CONTRATANTE escolhe no checkout um dos planos vigentes e o ciclo de pagamento (mensal ou anual). Cada plano define o número de empresas (CNPJs) e de usuários incluídos.
+2.1. A CONTRATANTE escolhe no checkout um dos planos vigentes, o ciclo (mensal ou anual) e a forma de pagamento. Cada plano define o número de empresas (CNPJs) e a franquia mensal de leituras com inteligência artificial. O número de usuários é ilimitado.
 
-2.2. Usuários e empresas acima do limite do plano são cobrados à parte, pelos valores do quadro resumo ou, na falta dele, pelos valores da página de planos no momento da inclusão.
+2.2. Empresas acima do limite do plano são cobradas à parte, pelos valores do quadro resumo ou, na falta dele, pelos valores da página de planos no momento da inclusão.
 
 2.3. O preço, o ciclo, as condições promocionais e o valor que passa a vigorar ao fim da promoção são os do quadro resumo, exibidos no checkout e enviados à CONTRATANTE por e-mail junto com este contrato.
 
@@ -30,15 +30,15 @@ O aceite eletrônico no checkout, registrado com data, hora, endereço IP, e-mai
 
 ## 3. Pagamento
 
-3.1. Os pagamentos são processados pelo Asaas Gestão Financeira Instituição de Pagamento S.A., por Pix, boleto ou cartão de crédito. A CONTRATADA não armazena dados completos de cartão.
+3.1. Os pagamentos são processados pelo Asaas Gestão Financeira Instituição de Pagamento S.A., por Pix ou cartão de crédito. Os dados do cartão são digitados no ambiente do Asaas; a CONTRATADA não recebe nem armazena o número do cartão.
 
-3.2. No ciclo mensal, a cobrança é recorrente a cada mês. No ciclo anual, a cobrança é feita uma vez por ano, no valor total do período.
+3.2. No ciclo mensal, a cobrança é feita no cartão de crédito, de forma recorrente, a cada mês. No ciclo anual, o valor do período é pago no Pix à vista, com nova cobrança automática a cada ano, ou no cartão de crédito em até 12 (doze) parcelas.
 
-3.3. Em caso de atraso superior a 10 (dez) dias, a CONTRATADA pode suspender o acesso até a regularização, após aviso por e-mail. Os dados da CONTRATANTE não são apagados durante a suspensão.
+3.3. Em caso de atraso superior a 7 (sete) dias, a CONTRATADA pode suspender o acesso até a regularização, após aviso no sistema. Os dados da CONTRATANTE não são apagados durante a suspensão.
 
 ## 4. Vigência, renovação e cancelamento
 
-4.1. O contrato vigora pelo ciclo contratado (mensal ou anual) e se renova automaticamente por períodos iguais, salvo cancelamento.
+4.1. O contrato vigora pelo ciclo contratado (mensal ou anual), a partir da data da contratação, e se renova automaticamente por períodos iguais, salvo cancelamento. No plano anual pago no cartão em parcelas, a renovação ocorre com o pagamento de nova cobrança pela CONTRATANTE, que é avisada no sistema 30 (trinta) dias antes do fim do período; sem renovação, o acesso é suspenso 7 (sete) dias após o fim do período.
 
 4.2. A CONTRATANTE pode cancelar a renovação a qualquer momento pela área Plano e Cobrança do sistema ou pelos canais de atendimento da CONTRATADA. O acesso continua até o fim do ciclo já pago.
 

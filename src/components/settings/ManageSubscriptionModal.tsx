@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   Lock,
 } from 'lucide-react';
+import { SUPPORT_WHATSAPP_NUMBER } from '../../lib/support';
 import { supabase } from '../../lib/supabase';
 import {
   AsaasManageSubscriptionResponse,
@@ -457,6 +458,7 @@ export const ManageSubscriptionModal: React.FC<ManageSubscriptionModalProps> = (
   const planBasePrice = plan?.basePrice ?? plan?.base_price ?? 0;
   const planExtraUserPrice = plan?.extraUserPrice ?? plan?.extra_user_price ?? 0;
   const planIncludedUsers = plan?.includedUsers ?? plan?.included_users ?? 0;
+  const planUsersUnlimited = Boolean(plan?.unlimitedUsers ?? plan?.unlimited_users) || Number(planIncludedUsers) >= 999;
   const planMaxOrgs = plan?.maxOrganizations ?? plan?.max_organizations ?? 1;
 
   const subStatusInfo = formatAsaasSubscriptionStatus(asaasSub?.status);
@@ -617,10 +619,11 @@ export const ManageSubscriptionModal: React.FC<ManageSubscriptionModalProps> = (
                         Usuários incluídos
                       </span>
                       <div id="manage-plan-users" className="text-base font-bold text-white mt-1">
-                        {planIncludedUsers} licença{planIncludedUsers > 1 ? 's' : ''}
+                        {planUsersUnlimited ? 'Ilimitados' : `${planIncludedUsers} licença${planIncludedUsers > 1 ? 's' : ''}`}
                       </div>
                     </div>
 
+                    {!planUsersUnlimited && (
                     <div className="bg-slate-950/60 border border-slate-800/80 rounded-lg p-3.5">
                       <span className="text-[11px] text-slate-400 uppercase tracking-wider font-semibold flex items-center gap-1">
                         <Coins className="w-3 h-3 text-cyan-400" />
@@ -631,6 +634,7 @@ export const ManageSubscriptionModal: React.FC<ManageSubscriptionModalProps> = (
                         <span className="text-xs font-normal text-slate-400 ml-1">/membro</span>
                       </div>
                     </div>
+                    )}
 
                     <div className="bg-slate-950/60 border border-slate-800/80 rounded-lg p-3.5 sm:col-span-2 lg:col-span-4">
                       <div className="flex items-center justify-between">
@@ -918,14 +922,17 @@ export const ManageSubscriptionModal: React.FC<ManageSubscriptionModalProps> = (
         {/* Rodapé com botões */}
         <div className="px-6 py-4 border-t border-slate-800/80 bg-slate-900/90 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-            <button
+            {/* Etapa 2: o cartão é digitado só na página do Asaas; a troca de cartão
+                ou de forma de pagamento é feita pelo suporte, sem o NOX4 receber dados do cartão. */}
+            <a
               id="btn-change-payment-method"
-              type="button"
-              onClick={handleOpenConfirmation}
+              href={`https://wa.me/${SUPPORT_WHATSAPP_NUMBER}?text=${encodeURIComponent('Olá! Quero trocar o cartão ou a forma de pagamento do NOX4.')}`}
+              target="_blank"
+              rel="noopener noreferrer"
               className="px-3.5 py-2 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg shadow-sm active:scale-[0.98] transition-all cursor-pointer"
             >
-              ALTERAR FORMA DE PAGAMENTO
-            </button>
+              TROCAR CARTÃO OU FORMA DE PAGAMENTO
+            </a>
 
             <button
               id="btn-cancel-subscription"

@@ -1,1458 +1,533 @@
+// Edge Function asaas-start-checkout — contratação e renovação do NOX4 pelo Asaas.
+//
+// Formas de pagamento (paymentOption):
+//   card_monthly  plano mensal: assinatura recorrente no cartão (MONTHLY, CREDIT_CARD)
+//   pix_yearly    plano anual no Pix: assinatura anual (YEARLY, PIX), renova sozinha todo ano
+//   card_12x      plano anual no cartão em 12x: cobrança parcelada (não renova sozinha)
+//
+// O cartão é digitado na página de pagamento do Asaas (invoiceUrl): o NOX4 nunca recebe
+// dados de cartão. O ciclo começa hoje (sem dia fixo e sem cobrança proporcional).
+// Preço e ciclo vêm só da tabela plans; o navegador escolhe apenas plano e forma de pagamento.
+//
+// Renovação (renewOrganizationId): o Proprietário de uma empresa com anual 12x paga mais
+// um ano, no Pix à vista ou no cartão em 12x. O asaas-webhook soma 1 ano ao período.
+//
+// Secrets: ASAAS_API_KEY, ASAAS_BASE_URL (sandbox: https://api-sandbox.asaas.com/v3).
+
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-  'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
-function jsonResponse(
-  body: Record<string, unknown>,
-  status = 200,
-) {
+type PaymentOption = 'card_monthly' | 'pix_yearly' | 'card_12x'
+const PAYMENT_OPTIONS: PaymentOption[] = ['card_monthly', 'pix_yearly', 'card_12x']
+
+function jsonResponse(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      ...corsHeaders,
-      'Content-Type': 'application/json',
-    },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   })
 }
 
-function getBrazilDate(): string {
+function getBrazilDate(now = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Sao_Paulo',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).formatToParts(new Date())
-
-  const year =
-    parts.find((p) => p.type === 'year')?.value
-
-  const month =
-    parts.find((p) => p.type === 'month')?.value
-
-  const day =
-    parts.find((p) => p.type === 'day')?.value
-
-  return `${year}-${month}-${day}`
+  }).formatToParts(now)
+  const get = (t: string) => parts.find((p) => p.type === t)?.value
+  return `${get('year')}-${get('month')}-${get('day')}`
 }
 
-function pad2(value: number) {
-  return String(value).padStart(2, '0')
-}
-
-function makeDate(
-  year: number,
-  month: number,
-  day: number,
-) {
-  return `${year}-${pad2(month)}-${pad2(day)}`
-}
-
-function parseDate(iso: string) {
-  const [year, month, day] =
-    iso.split('-').map(Number)
-
-  return { year, month, day }
-}
-
-function utcTime(iso: string) {
-  const { year, month, day } =
-    parseDate(iso)
-
-  return Date.UTC(
-    year,
-    month - 1,
-    day,
-  )
-}
-
-function daysBetween(
-  start: string,
-  end: string,
-) {
-  return Math.round(
-    (utcTime(end) - utcTime(start)) /
-      86400000,
-  )
+/** Soma 1 mês ou 1 ano a uma data AAAA-MM-DD (dia 31 vira o último dia do mês). */
+function addCycle(iso: string, cycle: 'monthly' | 'yearly'): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  const targetMonth = cycle === 'yearly' ? m - 1 : m
+  const targetYear = cycle === 'yearly' ? y + 1 : y
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate()
+  const date = new Date(Date.UTC(targetYear, targetMonth, Math.min(d, lastDay)))
+  return date.toISOString().slice(0, 10)
 }
 
 function roundMoney(value: number) {
-  return Math.round(
-    (value + Number.EPSILON) * 100,
-  ) / 100
+  return Math.round(value * 100) / 100
 }
 
-function previousMonthlyDate(
-  renewalDate: string,
-  renewalDay: number,
-) {
-  const { year, month } =
-    parseDate(renewalDate)
-
-  const date = new Date(
-    Date.UTC(year, month - 2, 1),
-  )
-
-  return makeDate(
-    date.getUTCFullYear(),
-    date.getUTCMonth() + 1,
-    renewalDay,
-  )
-}
-
-function nextRenewalDate(
-  today: string,
-  billingCycle: 'monthly' | 'yearly',
-  renewalMonth: number,
-  renewalDay: number,
-) {
-  const {
-    year,
-    month,
-  } = parseDate(today)
-
-  if (billingCycle === 'monthly') {
-    const thisMonth =
-      makeDate(
-        year,
-        month,
-        renewalDay,
-      )
-
-    if (today < thisMonth) {
-      return thisMonth
-    }
-
-    const nextMonth =
-      new Date(
-        Date.UTC(
-          year,
-          month,
-          1,
-        ),
-      )
-
-    return makeDate(
-      nextMonth.getUTCFullYear(),
-      nextMonth.getUTCMonth() + 1,
-      renewalDay,
-    )
-  }
-
-  const thisYear =
-    makeDate(
-      year,
-      renewalMonth,
-      renewalDay,
-    )
-
-  if (today < thisYear) {
-    return thisYear
-  }
-
-  return makeDate(
-    year + 1,
-    renewalMonth,
-    renewalDay,
-  )
-}
-
-function calculateProration(
-  today: string,
-  renewalDate: string,
-  billingCycle: 'monthly' | 'yearly',
-  fullCycleAmount: number,
-  renewalMonth: number,
-  renewalDay: number,
-) {
-  let previousRenewalDate: string
-
-  if (billingCycle === 'monthly') {
-    previousRenewalDate =
-      previousMonthlyDate(
-        renewalDate,
-        renewalDay,
-      )
-  } else {
-    const renewalYear =
-      parseDate(renewalDate).year
-
-    previousRenewalDate =
-      makeDate(
-        renewalYear - 1,
-        renewalMonth,
-        renewalDay,
-      )
-  }
-
-  const cycleDays =
-    daysBetween(
-      previousRenewalDate,
-      renewalDate,
-    )
-
-  const remainingDays =
-    daysBetween(
-      today,
-      renewalDate,
-    )
-
-  if (
-    cycleDays <= 0 ||
-    remainingDays <= 0
-  ) {
-    throw new Error(
-      'Período proporcional inválido.',
-    )
-  }
-
-  const amount =
-    roundMoney(
-      fullCycleAmount *
-        (remainingDays / cycleDays),
-    )
-
-  return {
-    amount,
-    remainingDays,
-    cycleDays,
-  }
-}
-
-function getAsaasError(
-  data: any,
-  fallback: string,
-) {
-  if (
-    Array.isArray(data?.errors) &&
-    data.errors.length > 0
-  ) {
+function getAsaasError(data: any, fallback: string) {
+  if (Array.isArray(data?.errors) && data.errors.length > 0) {
     return (
       data.errors
-        .map(
-          (item: any) =>
-            item?.description ||
-            item?.code,
-        )
+        .map((item: any) => item?.description || item?.code)
         .filter(Boolean)
-        .join(' | ') ||
-      fallback
+        .join(' | ') || fallback
     )
   }
-
   return fallback
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', {
-      headers: corsHeaders,
-    })
+async function readJson(response: Response) {
+  try {
+    return await response.json()
+  } catch {
+    return null
   }
+}
 
-  if (req.method !== 'POST') {
-    return jsonResponse(
-      {
-        error:
-          'Método não permitido.',
-      },
-      405,
-    )
-  }
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+  if (req.method !== 'POST') return jsonResponse({ error: 'Método não permitido.' }, 405)
 
   try {
-    // =====================================================
-    // AUTENTICAÇÃO
-    // =====================================================
+    // ================= AUTENTICAÇÃO =================
+    const authHeader = req.headers.get('Authorization')
+    if (!authHeader?.startsWith('Bearer ')) {
+      return jsonResponse({ error: 'Usuário não autenticado.' }, 401)
+    }
+    const token = authHeader.replace('Bearer ', '').trim()
 
-    const authHeader =
-      req.headers.get('Authorization')
-
-    if (
-      !authHeader?.startsWith(
-        'Bearer ',
-      )
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'Usuário não autenticado.',
-        },
-        401,
-      )
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')
+    const anonKey = Deno.env.get('SUPABASE_ANON_KEY')
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+    if (!supabaseUrl || !anonKey || !serviceRoleKey) {
+      return jsonResponse({ error: 'Erro interno de configuração.' }, 500)
     }
 
-    const token =
-      authHeader
-        .replace('Bearer ', '')
-        .trim()
-
-    const supabaseUrl =
-      Deno.env.get('SUPABASE_URL')
-
-    const anonKey =
-      Deno.env.get(
-        'SUPABASE_ANON_KEY',
-      )
-
-    const serviceRoleKey =
-      Deno.env.get(
-        'SUPABASE_SERVICE_ROLE_KEY',
-      )
-
-    if (
-      !supabaseUrl ||
-      !anonKey ||
-      !serviceRoleKey
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'Erro interno de configuração.',
-        },
-        500,
-      )
+    const userClient = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authHeader } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
+    const { data: { user }, error: userError } = await userClient.auth.getUser(token)
+    if (userError || !user) {
+      return jsonResponse({ error: 'Sessão inválida ou expirada.' }, 401)
     }
 
-    const userClient =
-      createClient(
-        supabaseUrl,
-        anonKey,
-        {
-          global: {
-            headers: {
-              Authorization:
-                authHeader,
-            },
-          },
-          auth: {
-            persistSession: false,
-            autoRefreshToken: false,
-          },
-        },
-      )
+    const admin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    })
 
-    const {
-      data: { user },
-      error: userError,
-    } =
-      await userClient.auth.getUser(
-        token,
-      )
-
-    if (
-      userError ||
-      !user
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'Sessão inválida ou expirada.',
-        },
-        401,
-      )
-    }
-
-    const admin =
-      createClient(
-        supabaseUrl,
-        serviceRoleKey,
-        {
-          auth: {
-            persistSession: false,
-            autoRefreshToken: false,
-          },
-        },
-      )
-
-    // =====================================================
-    // BODY
-    // =====================================================
-
-    let body: Record<
-      string,
-      unknown
-    >
-
+    // ================= DADOS ENVIADOS =================
+    let body: Record<string, unknown>
     try {
       body = await req.json()
     } catch {
-      return jsonResponse(
-        {
-          error:
-            'Dados do checkout inválidos.',
-        },
-        400,
-      )
+      return jsonResponse({ error: 'Dados do checkout inválidos.' }, 400)
     }
 
-    const planId =
-      typeof body.planId ===
-      'string'
-        ? body.planId.trim()
-        : ''
+    const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+    const renewOrganizationId = str(body.renewOrganizationId)
+    const isRenewal = Boolean(renewOrganizationId)
+    const requestedOption = str(body.paymentOption) as PaymentOption
 
-    const companyName =
-      typeof body.companyName ===
-      'string'
-        ? body.companyName.trim()
-        : ''
-
-    const cpfCnpj =
-      typeof body.cpfCnpj ===
-      'string'
-        ? body.cpfCnpj.replace(
-            /\D/g,
-            '',
-          )
-        : ''
-
-    const billingEmail =
-      typeof body.billingEmail ===
-      'string'
-        ? body.billingEmail
-            .trim()
-            .toLowerCase()
-        : user.email
-              ?.trim()
-              .toLowerCase() ||
-          ''
-
-    const phone =
-      typeof body.phone ===
-      'string'
-        ? body.phone.replace(
-            /\D/g,
-            '',
-          )
-        : ''
-
-    if (!planId) {
-      return jsonResponse(
-        {
-          error:
-            'Plano não informado.',
-        },
-        400,
-      )
+    // ================= ASAAS =================
+    const asaasApiKey = Deno.env.get('ASAAS_API_KEY')
+    const asaasBaseUrlRaw = Deno.env.get('ASAAS_BASE_URL')
+    if (!asaasApiKey || !asaasBaseUrlRaw) {
+      return jsonResponse({ error: 'Integração de pagamento não configurada.' }, 500)
     }
+    const asaasBaseUrl = asaasBaseUrlRaw.replace(/\/+$/, '')
+    const asaasHeaders = { 'Content-Type': 'application/json', access_token: asaasApiKey }
+    const asaas = (path: string, init: RequestInit = {}) =>
+      fetch(`${asaasBaseUrl}${path}`, { ...init, headers: asaasHeaders })
 
-    if (!companyName) {
-      return jsonResponse(
-        {
-          error:
-            'Informe o nome da empresa.',
-        },
-        400,
-      )
-    }
+    const today = getBrazilDate()
 
-    if (
-      cpfCnpj.length !== 14
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'Informe um CNPJ válido com 14 dígitos.',
-        },
-        400,
-      )
-    }
+    // ================= EMPRESA (NOVA OU RENOVAÇÃO) =================
+    let plan: any = null
+    let companyName = str(body.companyName)
+    let cpfCnpj = str(body.cpfCnpj).replace(/\D/g, '')
+    let billingEmail = str(body.billingEmail).toLowerCase() || (user.email || '').trim().toLowerCase()
+    let phone = str(body.phone).replace(/\D/g, '')
+    let targetSubscription: any = null
 
-    if (
-      typeof body.acceptedContractVersion !== 'string' ||
-      !body.acceptedContractVersion.trim()
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'É preciso aceitar o Contrato de Licença de Uso para continuar.',
-        },
-        400,
-      )
-    }
+    const planColumns =
+      'id, name, tier, base_price, annual_price, annual_card_price, annual_card_installments, billing_cycle, max_organizations, unlimited_users, included_users, extra_company_price, active'
 
-    if (!billingEmail) {
-      return jsonResponse(
-        {
-          error:
-            'Informe um e-mail de cobrança.',
-        },
-        400,
-      )
-    }
-
-    // =====================================================
-    // USUÁRIO NÃO PODE POSSUIR CIA
-    // =====================================================
-
-    const {
-      data: memberships,
-      error: membershipsError,
-    } =
-      await admin
-        .from(
-          'organization_members',
-        )
-        .select(
-          'organization_id',
-        )
-        .eq(
-          'user_id',
-          user.id,
-        )
-        .limit(1)
-
-    if (
-      membershipsError
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'Não foi possível validar sua conta.',
-        },
-        500,
-      )
-    }
-
-    if (
-      memberships &&
-      memberships.length > 0
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'Sua conta já possui acesso a uma empresa.',
-        },
-        409,
-      )
-    }
-
-    // =====================================================
-    // PLANO
-    // =====================================================
-
-    const {
-      data: plan,
-      error: planError,
-    } =
-      await admin
-        .from('plans')
-        .select(`
-          id,
-          name,
-          base_price,
-          annual_price,
-          billing_cycle,
-          included_users,
-          extra_user_price,
-          max_organizations,
-          renewal_month,
-          renewal_day,
-          active,
-          promo_label,
-          promo_price,
-          promo_cycles,
-          promo_starts_at,
-          promo_ends_at
-        `)
-        .eq(
-          'id',
-          planId,
-        )
-        .eq(
-          'active',
-          true,
-        )
+    if (isRenewal) {
+      const { data: membership } = await admin
+        .from('organization_members')
+        .select('role')
+        .eq('organization_id', renewOrganizationId)
+        .eq('user_id', user.id)
         .maybeSingle()
-
-    if (planError) {
-      console.error(
-        'Erro ao buscar plano:',
-        planError.message,
-      )
-
-      return jsonResponse(
-        {
-          error:
-            'Não foi possível carregar o plano.',
-        },
-        500,
-      )
-    }
-
-    if (!plan) {
-      return jsonResponse(
-        {
-          error:
-            'Plano indisponível.',
-        },
-        404,
-      )
-    }
-
-    // O ciclo financeiro vem EXCLUSIVAMENTE do plano salvo no banco.
-    // Qualquer billingCycle eventualmente enviado pelo frontend é ignorado.
-    const billingCycleRaw =
-      typeof plan.billing_cycle === 'string'
-        ? plan.billing_cycle.trim().toLowerCase()
-        : ''
-
-    if (
-      billingCycleRaw !== 'monthly' &&
-      billingCycleRaw !== 'yearly'
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'O plano possui um ciclo de cobrança inválido.',
-        },
-        400,
-      )
-    }
-
-    const billingCycle =
-      billingCycleRaw as 'monthly' | 'yearly'
-
-    // Em cada registro de plano, base_price representa o preço
-    // comercial mensal exibido:
-    // - NOX4 Mensal: R$ 109,90
-    // - NOX4 Anual:  R$ 89,90/mês equivalente
-    const basePrice =
-      Number(
-        plan.base_price,
-      )
-
-    const annualPrice =
-      plan.annual_price == null
-        ? null
-        : Number(
-            plan.annual_price,
-          )
-
-    const renewalMonth =
-      Number(
-        plan.renewal_month ||
-          1,
-      )
-
-    const renewalDay =
-      Number(
-        plan.renewal_day ||
-          10,
-      )
-
-    const regularCycleAmount =
-      billingCycle === 'monthly'
-        ? basePrice
-        : Number(annualPrice)
-
-    // Promoção vigente (ex.: Black Friday). O valor vem sempre do banco, nunca do navegador.
-    const nowTs = Date.now()
-    const promoPrice =
-      plan.promo_price == null ? null : Number(plan.promo_price)
-    const promoActive =
-      promoPrice !== null &&
-      Number.isFinite(promoPrice) &&
-      promoPrice > 0 &&
-      promoPrice < regularCycleAmount &&
-      (!plan.promo_starts_at || nowTs >= new Date(plan.promo_starts_at).getTime()) &&
-      (!plan.promo_ends_at || nowTs <= new Date(plan.promo_ends_at).getTime())
-    const promoCycles = promoActive
-      ? Math.max(1, Number(plan.promo_cycles || 1))
-      : 0
-    // Valor de cada ciclo cobrado agora (promocional quando houver promoção)
-    const fullCycleAmount = promoActive
-      ? Number(promoPrice)
-      : regularCycleAmount
-
-    if (
-      !Number.isFinite(basePrice) ||
-      basePrice <= 0 ||
-      !Number.isFinite(
-        fullCycleAmount,
-      ) ||
-      fullCycleAmount <= 0
-    ) {
-      return jsonResponse(
-        {
-          error:
-            billingCycle === 'yearly'
-              ? 'O plano anual não possui valor anual válido.'
-              : 'O plano mensal não possui preço válido.',
-        },
-        400,
-      )
-    }
-
-    // =====================================================
-    // DATA PADRÃO + PRÓ-RATA
-    // =====================================================
-
-    const today =
-      getBrazilDate()
-
-    const renewalDate =
-      nextRenewalDate(
-        today,
-        billingCycle,
-        renewalMonth,
-        renewalDay,
-      )
-
-    const proration =
-      calculateProration(
-        today,
-        renewalDate,
-        billingCycle,
-        fullCycleAmount,
-        renewalMonth,
-        renewalDay,
-      )
-
-    // =====================================================
-    // ASAAS
-    // =====================================================
-
-    const asaasApiKey =
-      Deno.env.get(
-        'ASAAS_API_KEY',
-      )
-
-    const asaasBaseUrlRaw =
-      Deno.env.get(
-        'ASAAS_BASE_URL',
-      )
-
-    if (
-      !asaasApiKey ||
-      !asaasBaseUrlRaw
-    ) {
-      return jsonResponse(
-        {
-          error:
-            'Integração de pagamento não configurada.',
-        },
-        500,
-      )
-    }
-
-    const asaasBaseUrl =
-      asaasBaseUrlRaw.replace(
-        /\/+$/,
-        '',
-      )
-
-    const asaasHeaders = {
-      'Content-Type':
-        'application/json',
-      access_token:
-        asaasApiKey,
-    }
-
-    // =====================================================
-    // CHECKOUT SESSION
-    // =====================================================
-
-    const openStatuses = [
-      'pending',
-      'customer_created',
-      'subscription_created',
-      'awaiting_payment',
-    ]
-
-    const {
-      data: existingSessions,
-      error: existingError,
-    } =
-      await admin
-        .from(
-          'checkout_sessions',
-        )
-        .select('*')
-        .eq(
-          'user_id',
-          user.id,
-        )
-        .eq(
-          'plan_id',
-          plan.id,
-        )
-        .eq(
-          'cpf_cnpj',
-          cpfCnpj,
-        )
-        .eq(
-          'billing_cycle',
-          billingCycle,
-        )
-        .in(
-          'status',
-          openStatuses,
-        )
-        .order(
-          'created_at',
-          {
-            ascending: false,
-          },
-        )
-        .limit(1)
-
-    if (existingError) {
-      console.error(
-        'Erro ao procurar checkout:',
-        existingError.message,
-      )
-    }
-
-    let checkoutSession =
-      existingSessions?.[0] ??
-      null
-
-    if (!checkoutSession) {
-      const {
-        data: createdSession,
-        error: sessionError,
-      } =
-        await admin
-          .from(
-            'checkout_sessions',
-          )
-          .insert({
-            user_id:
-              user.id,
-
-            plan_id:
-              plan.id,
-
-            company_name:
-              companyName,
-
-            cpf_cnpj:
-              cpfCnpj,
-
-            billing_email:
-              billingEmail,
-
-            phone:
-              phone || null,
-
-            amount:
-              proration.amount,
-
-            billing_cycle:
-              billingCycle,
-
-            status:
-              'pending',
-          })
-          .select()
-          .single()
-
-      if (
-        sessionError ||
-        !createdSession
-      ) {
-        console.error(
-          'Erro ao criar checkout:',
-          sessionError?.message,
-        )
-
-        return jsonResponse(
-          {
-            error:
-              'Não foi possível iniciar o checkout.',
-          },
-          500,
-        )
+      if (!membership || membership.role !== 'owner') {
+        return jsonResponse({ error: 'Só o Proprietário da empresa pode renovar o plano.' }, 403)
       }
 
-      checkoutSession =
-        createdSession
+      const { data: sub } = await admin
+        .from('subscriptions')
+        .select('id, organization_id, plan_id, billing_cycle, provider_customer_id, company_name, cpf_cnpj, billing_email, phone, current_period_end, renewal_mode')
+        .eq('organization_id', renewOrganizationId)
+        .maybeSingle()
+      if (!sub) return jsonResponse({ error: 'Assinatura da empresa não encontrada.' }, 404)
+      if (sub.billing_cycle !== 'yearly') {
+        return jsonResponse({ error: 'A renovação por aqui é só para o plano anual.' }, 400)
+      }
+      targetSubscription = sub
+
+      const { data: subPlan } = await admin.from('plans').select(planColumns).eq('id', sub.plan_id).maybeSingle()
+      plan = subPlan
+      // Plano antigo (fora de venda): renova no plano anual atual do mesmo nível.
+      if (plan && !plan.active && plan.tier) {
+        const { data: current } = await admin
+          .from('plans')
+          .select(planColumns)
+          .eq('tier', plan.tier)
+          .eq('billing_cycle', 'yearly')
+          .eq('active', true)
+          .maybeSingle()
+        if (current) plan = current
+      }
+
+      const { data: org } = await admin.from('organizations').select('name, document').eq('id', renewOrganizationId).maybeSingle()
+      companyName = sub.company_name || org?.name || companyName
+      cpfCnpj = String(sub.cpf_cnpj || org?.document || cpfCnpj).replace(/\D/g, '')
+      billingEmail = sub.billing_email || billingEmail
+      phone = sub.phone || phone
+    } else {
+      const planId = str(body.planId)
+      if (!planId) return jsonResponse({ error: 'Plano não informado.' }, 400)
+      if (!companyName) return jsonResponse({ error: 'Informe o nome da empresa.' }, 400)
+      if (cpfCnpj.length !== 14) return jsonResponse({ error: 'Informe um CNPJ válido com 14 dígitos.' }, 400)
+      if (!str(body.acceptedContractVersion)) {
+        return jsonResponse({ error: 'É preciso aceitar o Contrato de Licença de Uso para continuar.' }, 400)
+      }
+
+      // O checkout cria a primeira empresa do usuário.
+      const { data: memberships, error: membershipsError } = await admin
+        .from('organization_members')
+        .select('organization_id')
+        .eq('user_id', user.id)
+        .limit(1)
+      if (membershipsError) return jsonResponse({ error: 'Não foi possível validar sua conta.' }, 500)
+      if (memberships && memberships.length > 0) {
+        return jsonResponse({ error: 'Sua conta já possui acesso a uma empresa.' }, 409)
+      }
+
+      const { data: dbPlan, error: planError } = await admin
+        .from('plans')
+        .select(planColumns)
+        .eq('id', planId)
+        .eq('active', true)
+        .maybeSingle()
+      if (planError) {
+        console.error('Erro ao buscar plano:', planError.message)
+        return jsonResponse({ error: 'Não foi possível carregar o plano.' }, 500)
+      }
+      plan = dbPlan
     }
 
-    // Aceite do contrato e condição comercial congelados na sessão de checkout.
-    // O asaas-webhook copia esses dados para a assinatura quando o pagamento é confirmado.
-    {
-      const acceptedContractVersion =
-        String(body.acceptedContractVersion || '').trim().slice(0, 20)
-      const forwardedFor =
-        req.headers.get('x-forwarded-for') || ''
+    if (!plan) return jsonResponse({ error: 'Plano indisponível.' }, 404)
+    if (!billingEmail) return jsonResponse({ error: 'Informe um e-mail de cobrança.' }, 400)
+
+    const billingCycle: 'monthly' | 'yearly' = plan.billing_cycle === 'yearly' ? 'yearly' : 'monthly'
+
+    // ================= FORMA DE PAGAMENTO E VALOR (sempre do banco) =================
+    let paymentOption: PaymentOption
+    if (billingCycle === 'monthly') {
+      if (requestedOption && requestedOption !== 'card_monthly') {
+        return jsonResponse({ error: 'O plano mensal é cobrado só no cartão de crédito.' }, 400)
+      }
+      paymentOption = 'card_monthly'
+    } else {
+      paymentOption = requestedOption === 'card_12x' ? 'card_12x' : 'pix_yearly'
+      if (requestedOption && !PAYMENT_OPTIONS.includes(requestedOption)) {
+        return jsonResponse({ error: 'Forma de pagamento inválida.' }, 400)
+      }
+      if (requestedOption === 'card_monthly') {
+        return jsonResponse({ error: 'No plano anual, escolha Pix à vista ou cartão em 12x.' }, 400)
+      }
+    }
+
+    const installments = paymentOption === 'card_12x' ? Math.max(1, Number(plan.annual_card_installments || 12)) : 1
+    const amount = roundMoney(
+      Number(
+        paymentOption === 'card_monthly'
+          ? plan.base_price
+          : paymentOption === 'card_12x'
+            ? plan.annual_card_price ?? plan.annual_price
+            : plan.annual_price,
+      ),
+    )
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return jsonResponse({ error: 'O plano não possui valor válido para essa forma de pagamento.' }, 400)
+    }
+
+    // Na renovação o novo ano começa ao fim do período atual (ou hoje, se já venceu).
+    const periodStart = (() => {
+      if (!isRenewal || !targetSubscription?.current_period_end) return today
+      const end = getBrazilDate(new Date(targetSubscription.current_period_end))
+      return end > today ? end : today
+    })()
+    const periodEnd = addCycle(periodStart, billingCycle)
+
+    // ================= SESSÃO DE CHECKOUT =================
+    const openStatuses = ['pending', 'customer_created', 'subscription_created', 'awaiting_payment']
+    let sessionQuery = admin
+      .from('checkout_sessions')
+      .select('*')
+      .eq('user_id', user.id)
+      .eq('plan_id', plan.id)
+      .eq('payment_option', paymentOption)
+      .eq('kind', isRenewal ? 'renewal' : 'new')
+      .in('status', openStatuses)
+      .order('created_at', { ascending: false })
+      .limit(1)
+    sessionQuery = isRenewal
+      ? sessionQuery.eq('target_subscription_id', targetSubscription.id)
+      : sessionQuery.eq('cpf_cnpj', cpfCnpj)
+    const { data: existingSessions, error: existingError } = await sessionQuery
+    if (existingError) console.error('Erro ao procurar checkout:', existingError.message)
+
+    let checkoutSession: any = existingSessions?.[0] ?? null
+
+    // Sessão aberta há mais de 2 dias: a cobrança pode ter expirado; começa de novo.
+    if (checkoutSession && Date.now() - new Date(checkoutSession.created_at).getTime() > 2 * 86400000) {
+      await admin.from('checkout_sessions').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', checkoutSession.id)
+      checkoutSession = null
+    }
+
+    if (!checkoutSession) {
+      const { data: created, error: sessionError } = await admin
+        .from('checkout_sessions')
+        .insert({
+          user_id: user.id,
+          plan_id: plan.id,
+          company_name: companyName,
+          cpf_cnpj: cpfCnpj,
+          billing_email: billingEmail,
+          phone: phone || null,
+          amount,
+          billing_cycle: billingCycle,
+          payment_option: paymentOption,
+          kind: isRenewal ? 'renewal' : 'new',
+          target_subscription_id: isRenewal ? targetSubscription.id : null,
+          organization_id: isRenewal ? renewOrganizationId : null,
+          asaas_customer_id: isRenewal ? targetSubscription.provider_customer_id || null : null,
+          status: 'pending',
+        })
+        .select()
+        .single()
+      if (sessionError || !created) {
+        console.error('Erro ao criar checkout:', sessionError?.message)
+        return jsonResponse({ error: 'Não foi possível iniciar o checkout.' }, 500)
+      }
+      checkoutSession = created
+    }
+
+    // Aceite do contrato (nova contratação). O asaas-webhook copia para a assinatura.
+    if (!isRenewal) {
+      const forwardedFor = req.headers.get('x-forwarded-for') || ''
       const { error: contractError } = await admin
         .from('checkout_sessions')
         .update({
-          contract_version: acceptedContractVersion || null,
+          contract_version: str(body.acceptedContractVersion).slice(0, 20) || null,
           contract_accepted_at: new Date().toISOString(),
           contract_accepted_ip: forwardedFor.split(',')[0].trim() || null,
-          promo_label: promoActive ? (plan.promo_label || 'Oferta') : null,
-          promo_price: promoActive ? fullCycleAmount : null,
-          promo_cycles: promoActive ? promoCycles : null,
-          regular_price: regularCycleAmount,
+          promo_label: null,
+          promo_price: null,
+          promo_cycles: null,
+          regular_price: amount,
           updated_at: new Date().toISOString(),
         })
         .eq('id', checkoutSession.id)
-
-      if (contractError) {
-        console.error(
-          'Erro ao gravar aceite do contrato:',
-          contractError.message,
-        )
-      }
+      if (contractError) console.error('Erro ao gravar aceite do contrato:', contractError.message)
     }
 
-    // =====================================================
-    // CLIENTE ASAAS
-    // =====================================================
+    const markSession = (fields: Record<string, unknown>) =>
+      admin
+        .from('checkout_sessions')
+        .update({ ...fields, updated_at: new Date().toISOString() })
+        .eq('id', checkoutSession.id)
 
-    let asaasCustomerId =
-      checkoutSession
-        .asaas_customer_id as
-        | string
-        | null
-
+    // ================= CLIENTE NO ASAAS =================
+    let asaasCustomerId: string | null = checkoutSession.asaas_customer_id || null
     if (!asaasCustomerId) {
-      const externalReference =
-        user.id
-
       const query =
-        `${asaasBaseUrl}/customers` +
-        `?cpfCnpj=${encodeURIComponent(
-          cpfCnpj,
-        )}` +
-        `&externalReference=${encodeURIComponent(
-          externalReference,
-        )}` +
-        `&limit=1`
-
-      const searchResponse =
-        await fetch(
-          query,
-          {
-            method: 'GET',
-            headers:
-              asaasHeaders,
-          },
-        )
-
-      const searchData =
-        await searchResponse.json()
-
-      if (
-        !searchResponse.ok
-      ) {
-        return jsonResponse(
-          {
-            error:
-              'Não foi possível consultar o cadastro de cobrança.',
-          },
-          502,
-        )
+        `/customers?cpfCnpj=${encodeURIComponent(cpfCnpj)}` +
+        `&externalReference=${encodeURIComponent(user.id)}&limit=1`
+      const searchResponse = await asaas(query, { method: 'GET' })
+      const searchData = await readJson(searchResponse)
+      if (!searchResponse.ok) {
+        return jsonResponse({ error: 'Não foi possível consultar o cadastro de cobrança.' }, 502)
       }
-
-      if (
-        Array.isArray(
-          searchData?.data,
-        ) &&
-        searchData.data.length > 0
-      ) {
-        asaasCustomerId =
-          searchData.data[0].id
+      if (Array.isArray(searchData?.data) && searchData.data.length > 0) {
+        asaasCustomerId = searchData.data[0].id
       } else {
-        const payload:
-          Record<
-            string,
-            unknown
-          > = {
-          name:
-            companyName,
-
+        const payload: Record<string, unknown> = {
+          name: companyName,
           cpfCnpj,
-
-          email:
-            billingEmail,
-
-          externalReference,
+          email: billingEmail,
+          externalReference: user.id,
         }
-
-        if (phone) {
-          payload.mobilePhone =
-            phone
+        if (phone) payload.mobilePhone = phone
+        const createResponse = await asaas('/customers', { method: 'POST', body: JSON.stringify(payload) })
+        const customerData = await readJson(createResponse)
+        if (!createResponse.ok) {
+          return jsonResponse({ error: getAsaasError(customerData, 'Não foi possível criar o cliente no Asaas.') }, 400)
         }
-
-        const createCustomerResponse =
-          await fetch(
-            `${asaasBaseUrl}/customers`,
-            {
-              method:
-                'POST',
-
-              headers:
-                asaasHeaders,
-
-              body:
-                JSON.stringify(
-                  payload,
-                ),
-            },
-          )
-
-        const customerData =
-          await createCustomerResponse.json()
-
-        if (
-          !createCustomerResponse.ok
-        ) {
-          return jsonResponse(
-            {
-              error:
-                getAsaasError(
-                  customerData,
-                  'Não foi possível criar o cliente no Asaas.',
-                ),
-            },
-            400,
-          )
-        }
-
-        asaasCustomerId =
-          customerData.id
+        asaasCustomerId = customerData?.id || null
       }
-
-      if (
-        !asaasCustomerId
-      ) {
-        return jsonResponse(
-          {
-            error:
-              'O Asaas não retornou o cliente.',
-          },
-          502,
-        )
-      }
-
-      await admin
-        .from(
-          'checkout_sessions',
-        )
-        .update({
-          asaas_customer_id:
-            asaasCustomerId,
-
-          status:
-            'customer_created',
-
-          updated_at:
-            new Date().toISOString(),
-        })
-        .eq(
-          'id',
-          checkoutSession.id,
-        )
+      if (!asaasCustomerId) return jsonResponse({ error: 'O Asaas não retornou o cliente.' }, 502)
+      await markSession({ asaas_customer_id: asaasCustomerId, status: 'customer_created' })
     }
 
-    // =====================================================
-    // ASSINATURA RECORRENTE
-    // =====================================================
+    // ================= COBRANÇA =================
+    const planLabel = String(plan.name || 'NOX4').replace(/\s+(Mensal|Anual)$/i, '')
+    let asaasSubscriptionId: string | null = checkoutSession.asaas_subscription_id || null
+    let asaasPaymentId: string | null = checkoutSession.asaas_payment_id || null
+    let asaasInstallmentId: string | null = checkoutSession.asaas_installment_id || null
+    let payment: any = null
 
-    let asaasSubscriptionId =
-      checkoutSession
-        .asaas_subscription_id as
-        | string
-        | null
+    // Assinatura recorrente nova contratação: mensal no cartão ou anual no Pix.
+    const useSubscription = !isRenewal && (paymentOption === 'card_monthly' || paymentOption === 'pix_yearly')
 
-    if (!asaasSubscriptionId) {
-      const asaasCycle =
-        billingCycle ===
-        'monthly'
-          ? 'MONTHLY'
-          : 'YEARLY'
-
+    if (useSubscription && !asaasSubscriptionId) {
       const subscriptionPayload = {
-        customer:
-          asaasCustomerId,
-
-        billingType:
-          'PIX',
-
-        value:
-          fullCycleAmount,
-
-        nextDueDate:
-          renewalDate,
-
-        cycle:
-          asaasCycle,
-
+        customer: asaasCustomerId,
+        billingType: paymentOption === 'card_monthly' ? 'CREDIT_CARD' : 'PIX',
+        value: amount,
+        nextDueDate: today,
+        cycle: billingCycle === 'monthly' ? 'MONTHLY' : 'YEARLY',
         description:
-          billingCycle ===
-          'monthly'
-            ? `Assinatura mensal NOX4 CFO - ${plan.name}`
-            : `Assinatura anual NOX4 CFO - ${plan.name}`,
-
-        externalReference:
-          checkoutSession.id,
+          billingCycle === 'monthly'
+            ? `Assinatura mensal ${planLabel} (NOX4 CFO)`
+            : `Assinatura anual ${planLabel} (NOX4 CFO)`,
+        externalReference: checkoutSession.id,
       }
-
-      const subscriptionResponse =
-        await fetch(
-          `${asaasBaseUrl}/subscriptions`,
-          {
-            method:
-              'POST',
-
-            headers:
-              asaasHeaders,
-
-            body:
-              JSON.stringify(
-                subscriptionPayload,
-              ),
-          },
-        )
-
-      const subscriptionData =
-        await subscriptionResponse.json()
-
-      if (
-        !subscriptionResponse.ok
-      ) {
-        return jsonResponse(
-          {
-            error:
-              getAsaasError(
-                subscriptionData,
-                'Não foi possível criar a assinatura.',
-              ),
-          },
-          400,
-        )
+      const response = await asaas('/subscriptions', { method: 'POST', body: JSON.stringify(subscriptionPayload) })
+      const data = await readJson(response)
+      if (!response.ok) {
+        return jsonResponse({ error: getAsaasError(data, 'Não foi possível criar a assinatura.') }, 400)
       }
-
-      asaasSubscriptionId =
-        subscriptionData.id
-
-      if (
-        !asaasSubscriptionId
-      ) {
-        return jsonResponse(
-          {
-            error:
-              'O Asaas não retornou a assinatura.',
-          },
-          502,
-        )
-      }
-
-      await admin
-        .from(
-          'checkout_sessions',
-        )
-        .update({
-          asaas_subscription_id:
-            asaasSubscriptionId,
-
-          status:
-            'subscription_created',
-
-          updated_at:
-            new Date().toISOString(),
-        })
-        .eq(
-          'id',
-          checkoutSession.id,
-        )
+      asaasSubscriptionId = data?.id || null
+      if (!asaasSubscriptionId) return jsonResponse({ error: 'O Asaas não retornou a assinatura.' }, 502)
+      await markSession({ asaas_subscription_id: asaasSubscriptionId, status: 'subscription_created' })
     }
 
-    // =====================================================
-    // PRIMEIRA COBRANÇA PROPORCIONAL
-    // =====================================================
-
-    let asaasPaymentId =
-      checkoutSession
-        .asaas_payment_id as
-        | string
-        | null
-
-    let payment: any =
-      null
-
-    if (!asaasPaymentId) {
-      const paymentPayload = {
-        customer:
-          asaasCustomerId,
-
-        billingType:
-          'PIX',
-
-        value:
-          proration.amount,
-
-        dueDate:
-          today,
-
-        description:
-          billingCycle ===
-          'monthly'
-            ? `NOX4 CFO - período proporcional até ${renewalDate}`
-            : `NOX4 CFO anual - período proporcional até ${renewalDate}`,
-
-        externalReference:
-          checkoutSession.id,
+    // Primeira cobrança da assinatura (o Asaas gera ao criar com vencimento hoje).
+    if (useSubscription && !asaasPaymentId && asaasSubscriptionId) {
+      for (let attempt = 0; attempt < 4 && !payment; attempt++) {
+        if (attempt > 0) await sleep(800)
+        const response = await asaas(`/subscriptions/${asaasSubscriptionId}/payments?limit=1&offset=0`, { method: 'GET' })
+        const data = await readJson(response)
+        if (response.ok && Array.isArray(data?.data) && data.data.length > 0) payment = data.data[0]
       }
-
-      const paymentResponse =
-        await fetch(
-          `${asaasBaseUrl}/payments`,
-          {
-            method:
-              'POST',
-
-            headers:
-              asaasHeaders,
-
-            body:
-              JSON.stringify(
-                paymentPayload,
-              ),
-          },
-        )
-
-      const paymentData =
-        await paymentResponse.json()
-
-      if (
-        !paymentResponse.ok
-      ) {
-        return jsonResponse(
-          {
-            error:
-              getAsaasError(
-                paymentData,
-                'Não foi possível criar a cobrança inicial.',
-              ),
-          },
-          400,
-        )
+      if (!payment?.id) {
+        return jsonResponse({ error: 'A assinatura foi criada, mas a primeira cobrança ainda não apareceu. Tente de novo em instantes.' }, 502)
       }
-
-      payment =
-        paymentData
-
-      asaasPaymentId =
-        paymentData.id
-
-      if (
-        !asaasPaymentId
-      ) {
-        return jsonResponse(
-          {
-            error:
-              'O Asaas não retornou a cobrança.',
-          },
-          502,
-        )
-      }
-
-      await admin
-        .from(
-          'checkout_sessions',
-        )
-        .update({
-          asaas_payment_id:
-            asaasPaymentId,
-
-          status:
-            'awaiting_payment',
-
-          updated_at:
-            new Date().toISOString(),
-        })
-        .eq(
-          'id',
-          checkoutSession.id,
-        )
+      asaasPaymentId = payment.id
     }
+
+    // Cobrança avulsa: anual 12x (nova ou renovação) ou renovação no Pix.
+    if (!useSubscription && !asaasPaymentId) {
+      const paymentPayload: Record<string, unknown> = {
+        customer: asaasCustomerId,
+        billingType: paymentOption === 'card_12x' ? 'CREDIT_CARD' : 'PIX',
+        dueDate: today,
+        description: isRenewal
+          ? `Renovação anual ${planLabel} (NOX4 CFO) até ${periodEnd.split('-').reverse().join('/')}`
+          : `Plano anual ${planLabel} (NOX4 CFO)`,
+        externalReference: checkoutSession.id,
+      }
+      if (paymentOption === 'card_12x' && installments > 1) {
+        paymentPayload.installmentCount = installments
+        paymentPayload.totalValue = amount
+      } else {
+        paymentPayload.value = amount
+      }
+      const response = await asaas('/payments', { method: 'POST', body: JSON.stringify(paymentPayload) })
+      const data = await readJson(response)
+      if (!response.ok) {
+        return jsonResponse({ error: getAsaasError(data, 'Não foi possível criar a cobrança.') }, 400)
+      }
+      payment = data
+      asaasPaymentId = data?.id || null
+      asaasInstallmentId = data?.installment || null
+      if (!asaasPaymentId) return jsonResponse({ error: 'O Asaas não retornou a cobrança.' }, 502)
+    }
+
+    if (asaasPaymentId && !payment) {
+      const response = await asaas(`/payments/${asaasPaymentId}`, { method: 'GET' })
+      if (response.ok) payment = await readJson(response)
+    }
+
+    const invoiceUrl: string | null = payment?.invoiceUrl ?? checkoutSession.invoice_url ?? null
 
     if (
-      asaasPaymentId &&
-      !payment
+      asaasPaymentId !== checkoutSession.asaas_payment_id ||
+      asaasInstallmentId !== (checkoutSession.asaas_installment_id || null) ||
+      invoiceUrl !== (checkoutSession.invoice_url || null)
     ) {
-      const paymentResponse =
-        await fetch(
-          `${asaasBaseUrl}/payments/${asaasPaymentId}`,
-          {
-            method:
-              'GET',
-
-            headers:
-              asaasHeaders,
-          },
-        )
-
-      if (
-        paymentResponse.ok
-      ) {
-        payment =
-          await paymentResponse.json()
-      }
+      await markSession({
+        asaas_payment_id: asaasPaymentId,
+        asaas_installment_id: asaasInstallmentId,
+        invoice_url: invoiceUrl,
+        status: 'awaiting_payment',
+      })
     }
 
-    // =====================================================
-    // PIX QR CODE
-    // =====================================================
-
-    let pix:
-      Record<
-        string,
-        unknown
-      > | null = null
-
-    if (asaasPaymentId) {
-      const pixResponse =
-        await fetch(
-          `${asaasBaseUrl}/payments/${asaasPaymentId}/pixQrCode`,
-          {
-            method:
-              'GET',
-
-            headers:
-              asaasHeaders,
-          },
-        )
-
-      if (
-        pixResponse.ok
-      ) {
-        const pixData =
-          await pixResponse.json()
-
+    // ================= PIX =================
+    let pix: Record<string, unknown> | null = null
+    if (paymentOption === 'pix_yearly' && asaasPaymentId) {
+      const pixResponse = await asaas(`/payments/${asaasPaymentId}/pixQrCode`, { method: 'GET' })
+      if (pixResponse.ok) {
+        const pixData = await readJson(pixResponse)
         pix = {
-          encodedImage:
-            pixData.encodedImage ??
-            null,
-
-          payload:
-            pixData.payload ??
-            null,
-
-          expirationDate:
-            pixData.expirationDate ??
-            null,
+          encodedImage: pixData?.encodedImage ?? null,
+          payload: pixData?.payload ?? null,
+          expirationDate: pixData?.expirationDate ?? null,
         }
       }
     }
 
-    // =====================================================
-    // RESPOSTA
-    // =====================================================
-
+    // ================= RESPOSTA =================
     return jsonResponse({
       success: true,
-
-      checkoutSessionId:
-        checkoutSession.id,
-
+      checkoutSessionId: checkoutSession.id,
+      kind: isRenewal ? 'renewal' : 'new',
       billingCycle,
-
+      paymentOption,
       plan: {
-        id:
-          plan.id,
-
-        name:
-          plan.name,
-
-        // Para o plano mensal: R$ 109,90.
-        // Para o plano anual: R$ 89,90/mês equivalente.
-        monthlyPrice:
-          basePrice,
-
-        annualPrice,
-
-        annualMonthlyEquivalent:
-          annualPrice == null
-            ? null
-            : roundMoney(
-                annualPrice / 12,
-              ),
-
-        includedUsers:
-          plan.included_users,
-
-        extraUserPrice:
-          Number(
-            plan.extra_user_price,
-          ),
+        id: plan.id,
+        name: plan.name,
+        monthlyPrice: Number(plan.base_price),
+        annualPrice: plan.annual_price == null ? null : Number(plan.annual_price),
+        annualCardPrice: plan.annual_card_price == null ? null : Number(plan.annual_card_price),
+        unlimitedUsers: Boolean(plan.unlimited_users),
       },
-
       firstPayment: {
-        amount:
-          proration.amount,
-
-        dueDate:
-          today,
-
-        periodEnd:
-          renewalDate,
+        amount: paymentOption === 'card_12x' ? roundMoney(amount / installments) : amount,
+        totalAmount: amount,
+        installments,
+        dueDate: today,
+        periodStart,
+        periodEnd,
       },
-
-      recurring: {
-        amount:
-          fullCycleAmount,
-
-        nextDueDate:
-          renewalDate,
-
-        cycle:
-          billingCycle ===
-          'monthly'
-            ? 'MONTHLY'
-            : 'YEARLY',
-      },
-
-      customerId:
-        asaasCustomerId,
-
-      subscriptionId:
-        asaasSubscriptionId,
-
-      paymentId:
-        asaasPaymentId,
-
-      paymentStatus:
-        payment?.status ??
-        'PENDING',
-
-      invoiceUrl:
-        payment?.invoiceUrl ??
-        null,
-
-      status:
-        'awaiting_payment',
-
+      recurring:
+        paymentOption === 'card_12x' || isRenewal
+          ? null
+          : { amount, nextDueDate: periodEnd, cycle: billingCycle === 'monthly' ? 'MONTHLY' : 'YEARLY' },
+      customerId: asaasCustomerId,
+      subscriptionId: asaasSubscriptionId,
+      paymentId: asaasPaymentId,
+      installmentId: asaasInstallmentId,
+      paymentStatus: payment?.status ?? 'PENDING',
+      invoiceUrl,
+      status: 'awaiting_payment',
       pix,
-
       message:
-        'Cobrança criada. Aguardando pagamento.',
+        paymentOption === 'pix_yearly'
+          ? 'Cobrança criada. Pague o Pix para liberar o acesso.'
+          : 'Cobrança criada. Pague com o cartão na página segura do Asaas.',
     })
   } catch (error) {
-    console.error(
-      'Erro inesperado em asaas-start-checkout:',
-      error instanceof Error
-        ? error.message
-        : error,
-    )
-
-    return jsonResponse(
-      {
-        success: false,
-        error:
-          'Erro interno ao iniciar pagamento.',
-      },
-      500,
-    )
+    console.error('Erro inesperado em asaas-start-checkout:', error instanceof Error ? error.message : error)
+    return jsonResponse({ success: false, error: 'Erro interno ao iniciar pagamento.' }, 500)
   }
 })

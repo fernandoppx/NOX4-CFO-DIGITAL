@@ -28,6 +28,7 @@ import { PlansView } from './components/billing/PlansView';
 import { ExpenseBreakdownView } from './components/analysis/ExpenseBreakdownView';
 import { CheckoutView } from './components/billing/CheckoutView';
 import { SubscriptionProcessingView } from './components/billing/SubscriptionProcessingView';
+import { AccessBlockedView, AccessNoticeBanner, AnnualRenewalModal, useAccessStatus } from './components/billing/AccessGate';
 import { TeamView } from './components/team/TeamView';
 import { NoxLogo } from './components/brand/NoxLogo';
 import { AssistantWorkspace } from './components/assistant/AssistantWorkspace';
@@ -661,6 +662,13 @@ export default function App() {
   }, [userOrganizations, db.expenses.length]);
 
   // Scoped Data by Company (Multi-Tenant Isolation)
+  // Etapa 2: atraso de pagamento (aviso e bloqueio após 7 dias) e renovação do anual 12x.
+  // System Admin nunca é bloqueado; empresas de teste também não (regra no banco).
+  const accessGateEnabled = Boolean(currentUser && selectedCompanyId && !isSysAdmin);
+  const { status: accessStatus, refresh: refreshAccessStatus } = useAccessStatus(selectedCompanyId, accessGateEnabled);
+  const [isRenewalOpen, setIsRenewalOpen] = useState(false);
+  const canRenewPlan = currentUserRole === 'owner';
+
   const currentCompany: Company = useMemo(() => {
     return (
       userOrganizations.find((c) => c.id === selectedCompanyId) ||
@@ -2528,10 +2536,46 @@ export default function App() {
     </>
   );
 
+  const renewalModal = (
+    <AnnualRenewalModal
+      isOpen={isRenewalOpen}
+      organizationId={selectedCompanyId}
+      onClose={() => setIsRenewalOpen(false)}
+      onPaid={() => {
+        setIsRenewalOpen(false);
+        refreshAccessStatus();
+      }}
+    />
+  );
+
+  // Empresa bloqueada por falta de pagamento: só a tela de regularização.
+  if (accessGateEnabled && accessStatus?.bloqueado) {
+    return (
+      <>
+        <AccessBlockedView
+          status={accessStatus}
+          company={userOrganizations.find((c) => c.id === selectedCompanyId) || null}
+          companies={userOrganizations}
+          canRenew={canRenewPlan}
+          onRenew={() => setIsRenewalOpen(true)}
+          onSelectCompany={(id) => {
+            setSelectedCompanyId(id);
+            setDb((prev) => ({ ...prev, currentCompanyId: id }));
+          }}
+          onRefresh={refreshAccessStatus}
+          onLogout={handleLogout}
+        />
+        {renewalModal}
+      </>
+    );
+  }
+
   // Interface de app no celular (tela < 768 px), com os mesmos dados e ações
   if (isMobile && selectedCompanyId && currentUser) {
     return (
       <>
+        <AccessNoticeBanner status={accessStatus} canRenew={canRenewPlan} onRenew={() => setIsRenewalOpen(true)} floating />
+        {renewalModal}
         <MobileApp
           currentUser={currentUser}
           currentUserRole={currentUserRole}
@@ -2654,6 +2698,7 @@ export default function App() {
 
         {/* View Router */}
         <main className="flex-1 overflow-y-auto p-3 sm:p-6 bg-[#F1F5F9]">
+          <AccessNoticeBanner status={accessStatus} canRenew={canRenewPlan} onRenew={() => setIsRenewalOpen(true)} />
           {dataNotice && (
             <div className="mb-4 flex items-start justify-between gap-3 p-3 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl text-xs" role="status">
               <span>{dataNotice}</span>
@@ -2674,6 +2719,7 @@ export default function App() {
       </div>
 
       {sharedModals}
+      {renewalModal}
 
       {/* Assistente de Lançamentos: botão flutuante "Lançar pelo chat" em todas as telas */}
       {selectedCompanyId && currentUser && (

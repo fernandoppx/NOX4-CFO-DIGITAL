@@ -241,12 +241,28 @@ export async function fetchActivePlans(): Promise<{ data: Plan[] | null; error: 
         promo_starts_at,
         promo_ends_at,
         ai_monthly_readings`;
+    // Colunas da Etapa 2 (migração 20261209_etapa2_planos_cobranca).
+    const stage2Columns = `${extendedColumns},
+        annual_card_price,
+        annual_card_installments,
+        unlimited_users`;
+
+    const isMissingColumn = (e: any) =>
+      Boolean(e) && /column|does not exist|42703/i.test(`${e?.code || ''} ${e?.message || ''}`);
 
     let { data, error }: { data: any[] | null; error: any } = await supabase
       .from('plans')
-      .select(extendedColumns)
+      .select(stage2Columns)
       .eq('active', true)
       .order('base_price', { ascending: true });
+
+    if (isMissingColumn(error)) {
+      ({ data, error } = await supabase
+        .from('plans')
+        .select(extendedColumns)
+        .eq('active', true)
+        .order('base_price', { ascending: true }));
+    }
 
     if (error && /column|does not exist|42703/i.test(`${(error as any).code || ''} ${error.message || ''}`)) {
       ({ data, error } = await supabase
@@ -309,9 +325,15 @@ export interface PixDetails {
   expirationDate?: string;
 }
 
+/** Forma de pagamento no checkout: mensal no cartão, anual no Pix ou anual no cartão em 12x. */
+export type CheckoutPaymentOption = 'card_monthly' | 'pix_yearly' | 'card_12x';
+
 export interface AsaasStartCheckoutResponse {
   success: boolean;
   checkoutSessionId?: string;
+  kind?: 'new' | 'renewal';
+  paymentOption?: CheckoutPaymentOption;
+  installmentId?: string | null;
   paymentId?: string;
   subscriptionId?: string;
   paymentStatus?: string;
@@ -330,7 +352,10 @@ export interface AsaasStartCheckoutResponse {
   };
   firstPayment?: {
     amount: number;
+    totalAmount?: number;
+    installments?: number;
     dueDate?: string;
+    periodStart?: string;
     periodEnd?: string;
     [key: string]: any;
   };
@@ -339,7 +364,7 @@ export interface AsaasStartCheckoutResponse {
     nextDueDate?: string;
     cycle?: string;
     [key: string]: any;
-  };
+  } | null;
   error?: string;
   message?: string;
 }
@@ -805,4 +830,76 @@ export function getActivePromo(plan: Plan | null | undefined, now: Date = new Da
     percentOff: Math.round((1 - plan.promo_price / regularPrice) * 100),
     endsAt: ends,
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Etapa 2: usuários ilimitados, valores do checkout, situação de acesso e renovação
+// ---------------------------------------------------------------------------
+
+/** "Usuários ilimitados" ou "N usuários" conforme o plano. */
+export function planUsersLabel(plan: Plan | null | undefined): string {
+  if (!plan) return '';
+  if (plan.unlimited_users || Number(plan.included_users) >= 999) return 'Usuários ilimitados';
+  const n = Number(plan.included_users || 0);
+  return `${n} ${n === 1 ? 'usuário' : 'usuários'}`;
+}
+
+/** Valores de cada forma de pagamento, sempre a partir do plano do banco. */
+export function planCheckoutAmounts(plan: Plan | null | undefined) {
+  const monthly = Number(plan?.base_price || 0);
+  const annualPix = Number(plan?.annual_price || 0);
+  const annualCard = Number(plan?.annual_card_price ?? plan?.annual_price ?? 0);
+  const installments = Math.max(1, Number(plan?.annual_card_installments || 12));
+  const installmentValue = Math.round((annualCard / installments) * 100) / 100;
+  return { monthly, annualPix, annualCard, installments, installmentValue };
+}
+
+export interface AccessStatus {
+  bloqueado: boolean;
+  aviso: 'atraso' | 'renovacao' | null;
+  motivo?: 'pagamento_atrasado' | 'cancelada' | 'renovacao_vencida' | 'renovacao_proxima';
+  atraso_desde?: string | null;
+  dias_para_bloqueio?: number;
+  link_pagamento?: string | null;
+  vence_em?: string | null;
+  renovacao_disponivel?: boolean;
+}
+
+/** Situação de acesso da empresa (atraso, bloqueio, renovação do anual 12x). */
+export async function fetchAccessStatus(organizationId: string): Promise<AccessStatus | null> {
+  if (!organizationId) return null;
+  try {
+    const { data, error } = await supabase.rpc('situacao_acesso', { p_organization_id: organizationId });
+    if (error || !data) return null;
+    return data as AccessStatus;
+  } catch {
+    return null;
+  }
+}
+
+/** Gera a cobrança de renovação do plano anual (Pix à vista ou cartão em 12x). */
+export async function invokeAnnualRenewal(
+  organizationId: string,
+  paymentOption: 'pix_yearly' | 'card_12x'
+): Promise<{ data: AsaasStartCheckoutResponse | null; error: string | null }> {
+  try {
+    const { data, error } = await supabase.functions.invoke('asaas-start-checkout', {
+      body: { renewOrganizationId: organizationId, paymentOption },
+    });
+    if (error) {
+      let message = 'Não foi possível gerar a cobrança da renovação.';
+      try {
+        const body = await (error as any)?.context?.clone?.().json?.();
+        if (typeof body?.error === 'string' && body.error.trim()) message = body.error.trim();
+      } catch {
+        // mantém a mensagem padrão
+      }
+      return { data: null, error: message };
+    }
+    if (!data?.success) return { data: null, error: data?.error || 'Não foi possível gerar a cobrança da renovação.' };
+    return { data: data as AsaasStartCheckoutResponse, error: null };
+  } catch (err: any) {
+    return { data: null, error: err?.message || 'Falha ao gerar a renovação.' };
+  }
 }

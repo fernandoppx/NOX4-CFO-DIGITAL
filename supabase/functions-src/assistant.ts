@@ -8,9 +8,14 @@
 //   /functions/v1/assistant/interpret-receipt
 //   /functions/v1/assistant/interpret-statement
 //
-// Segredos necessários no Supabase: GEMINI_API_KEY (obrigatório) e
-// GEMINI_FALLBACK_MODEL (opcional). SUPABASE_URL e SUPABASE_ANON_KEY já existem
-// por padrão em toda Edge Function.
+// Segredos no Supabase:
+//   ANTHROPIC_API_KEY      chave da conta mãe do Claude (todas as empresas usam a mesma);
+//   CLAUDE_MODEL           modelo principal (padrão: claude-haiku-5-5);
+//   CLAUDE_FALLBACK_MODEL  reserva quando o principal falha ou vem incompleto
+//                          (padrão: claude-sonnet-5-5; "none" desliga);
+//   GEMINI_API_KEY         reserva final (opcional com o Claude configurado);
+//   GEMINI_FALLBACK_MODEL  (opcional).
+// SUPABASE_URL, SUPABASE_ANON_KEY e SUPABASE_SERVICE_ROLE_KEY já existem em toda Edge Function.
 
 declare const Deno: {
   env: { get(key: string): string | undefined };
@@ -157,16 +162,13 @@ async function franchiseBlock(companyId: string): Promise<Response | null> {
   const f = await loadFranchise(companyId);
   // Se não der para ler a franquia, não bloqueia o usuário por erro nosso.
   if (!f || f.limit === null || f.used < f.limit) return null;
-  return json(
-    {
-      code: 'AI_LIMIT',
-      error:
-        `A franquia de ${f.limit} leituras com IA do seu plano neste mês acabou. ` +
+  const error =
+    f.plan === 'teste'
+      ? 'Seu limite de leituras do período de teste acabou. Os lançamentos manuais continuam liberados.'
+      : `A franquia de ${f.limit} leituras com IA do seu plano neste ciclo acabou. ` +
         `Ela renova em ${formatDayMonth(f.resetsAt)}. Até lá, lance pelo botão "Novo Lançamento" ` +
-        `ou importe uma planilha em Configurações.`,
-    },
-    429
-  );
+        `ou importe uma planilha em Configurações.`;
+  return json({ code: 'AI_LIMIT', error }, 429);
 }
 
 // Ciclo de crédito: renova no dia CLAUDE_CREDIT_RESET_DAY (dia da fatura do plano Team).

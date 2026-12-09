@@ -417,6 +417,9 @@ export const PlanAndBillingView: React.FC<
       plan.extra_user_price,
     );
 
+  const usersUnlimited =
+    Boolean(plan.unlimited_users) || Number(plan.included_users) >= 999;
+
   const statusInfo =
     interpretSubscriptionStatus(
       subscription.status,
@@ -629,11 +632,11 @@ export const PlanAndBillingView: React.FC<
 
           <div>
             <div className="text-xl font-bold text-white tracking-tight">
-              {plan.included_users}
+              {usersUnlimited ? 'Ilimitados' : plan.included_users}
             </div>
 
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Licenças no plano base
+              {usersUnlimited ? 'Sem custo por usuário' : 'Licenças no plano base'}
             </p>
           </div>
         </div>
@@ -664,6 +667,7 @@ export const PlanAndBillingView: React.FC<
           </div>
         </div>
 
+        {!usersUnlimited && (<>
         {/* USUÁRIOS EXTRAS */}
         <div
           id="card-billing-extra-users"
@@ -771,6 +775,7 @@ export const PlanAndBillingView: React.FC<
             </p>
           </div>
         </div>
+        </>)}
       </div>
 
       {/* Modal de Gestão de Assinatura Asaas */}
