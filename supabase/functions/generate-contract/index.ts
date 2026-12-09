@@ -93,7 +93,7 @@ Deno.serve(async (req) => {
   const { data: sub, error } = await db
     .from('subscriptions')
     .select(
-      'id, organization_id, billing_email, company_name, cpf_cnpj, phone, contract_version, contract_accepted_at, contract_accepted_ip, contract_email_sent_at, promo_label, promo_price, promo_cycles, regular_price, plan:plans(name, billing_cycle, base_price, annual_price, max_organizations, included_users, extra_user_price, extra_company_price)'
+      'id, organization_id, billing_email, company_name, cpf_cnpj, phone, contract_version, contract_accepted_at, contract_accepted_ip, contract_email_sent_at, promo_label, promo_price, promo_cycles, regular_price, payment_option, plan:plans(name, billing_cycle, base_price, annual_price, max_organizations, included_users, extra_user_price, extra_company_price, unlimited_users, annual_card_installments)'
     )
     .eq('id', subscriptionId)
     .maybeSingle();
@@ -129,6 +129,9 @@ Deno.serve(async (req) => {
       includedUsers: plan.included_users,
       extraUserPrice: Number(plan.extra_user_price || 0),
       extraCompanyPrice: plan.extra_company_price,
+      unlimitedUsers: Boolean(plan.unlimited_users),
+      paymentOption: sub.payment_option || null,
+      installments: plan.annual_card_installments || null,
       promo:
         sub.promo_price && sub.promo_cycles
           ? { label: sub.promo_label || 'Condição promocional', price: Number(sub.promo_price), cycles: sub.promo_cycles }
