@@ -7,8 +7,8 @@
 // TypeScript puro, sem dependências: roda no Deno (Edge Functions), no Node e nos testes (vitest).
 // Ao mudar o texto, suba CONTRACT_VERSION e rode `npx tsx scripts/generate-contract-docs.ts`.
 
-export const CONTRACT_VERSION = '1.0';
-export const CONTRACT_DATE = '23 de novembro de 2026';
+export const CONTRACT_VERSION = '1.1';
+export const CONTRACT_DATE = '9 de dezembro de 2026';
 
 /** Dados da CONTRATADA (Receita Federal, consulta em 23/11/2026) */
 export const CONTRATADA = {
@@ -40,6 +40,12 @@ export interface ContractPurchase {
   extraUserPrice: number;
   extraCompanyPrice?: number | null;
   promo?: { label: string; price: number; cycles: number } | null;
+  /** Usuários ilimitados (planos a partir de dez/2026) */
+  unlimitedUsers?: boolean;
+  /** card_monthly, pix_yearly ou card_12x */
+  paymentOption?: 'card_monthly' | 'pix_yearly' | 'card_12x' | null;
+  /** Parcelas do anual no cartão */
+  installments?: number | null;
 }
 
 export interface ContractAcceptance {
@@ -113,10 +119,15 @@ export function buildContract(input: ContractInput = {}): ContractDocument {
   // Quadro resumo (só no contrato personalizado)
   if (purchase) {
     const ciclo = purchase.cycle === 'yearly' ? 'Anual' : 'Mensal';
+    const unlimited = Boolean(purchase.unlimitedUsers) || purchase.includedUsers >= 999;
+    const parcelas = Math.max(1, Number(purchase.installments || 12));
     const unidade = purchase.cycle === 'yearly' ? 'por ano' : 'por mês';
     const linhas = [
       `Plano contratado: ${purchase.planName}, ciclo ${ciclo}.`,
-      `Inclui: ${purchase.maxCompanies} ${purchase.maxCompanies === 1 ? 'empresa' : 'empresas'} e ${purchase.includedUsers} ${purchase.includedUsers === 1 ? 'usuário' : 'usuários'}.`,
+      `Inclui: ${purchase.maxCompanies} ${purchase.maxCompanies === 1 ? 'empresa' : 'empresas'} e ` +
+        (unlimited
+          ? 'usuários ilimitados.'
+          : `${purchase.includedUsers} ${purchase.includedUsers === 1 ? 'usuário' : 'usuários'}.`),
     ];
     if (purchase.promo) {
       const periodo =
@@ -128,13 +139,22 @@ export function buildContract(input: ContractInput = {}): ContractDocument {
       linhas.push(
         `Valor promocional (${purchase.promo.label}): ${formatBRL(purchase.promo.price)} ${unidade} ${periodo}. Depois desse período, ${formatBRL(purchase.regularPrice)} ${unidade}, conforme a cláusula 2.`
       );
+    } else if (purchase.paymentOption === 'card_12x') {
+      linhas.push(
+        `Valor: ${formatBRL(purchase.regularPrice)} ${unidade}, no cartão de crédito em ${parcelas} parcelas de ` +
+          `${formatBRL(Math.round((purchase.regularPrice / parcelas) * 100) / 100)}. A renovação depende de nova cobrança aceita pela CONTRATANTE (cláusula 4.1).`
+      );
+    } else if (purchase.paymentOption === 'pix_yearly') {
+      linhas.push(`Valor: ${formatBRL(purchase.regularPrice)} ${unidade}, no Pix à vista, com renovação automática a cada ano.`);
+    } else if (purchase.paymentOption === 'card_monthly') {
+      linhas.push(`Valor: ${formatBRL(purchase.regularPrice)} ${unidade}, no cartão de crédito, cobrado automaticamente todo mês.`);
     } else {
       linhas.push(`Valor: ${formatBRL(purchase.regularPrice)} ${unidade}.`);
     }
-    linhas.push(
-      `Usuário adicional: ${formatBRL(purchase.extraUserPrice)} por mês.` +
-        (purchase.extraCompanyPrice ? ` Empresa adicional: ${formatBRL(purchase.extraCompanyPrice)} por mês.` : '')
-    );
+    const extras: string[] = [];
+    if (!unlimited && purchase.extraUserPrice > 0) extras.push(`Usuário adicional: ${formatBRL(purchase.extraUserPrice)} por mês.`);
+    if (purchase.extraCompanyPrice && purchase.maxCompanies > 1) extras.push(`Empresa adicional: ${formatBRL(purchase.extraCompanyPrice)} por mês.`);
+    if (extras.length) linhas.push(extras.join(' '));
     sections.push({ heading: 'Quadro resumo da contratação', paragraphs: linhas });
   }
 
@@ -150,8 +170,8 @@ export function buildContract(input: ContractInput = {}): ContractDocument {
     {
       heading: '2. Planos, limites e preço',
       paragraphs: [
-        '2.1. A CONTRATANTE escolhe no checkout um dos planos vigentes e o ciclo de pagamento (mensal ou anual). Cada plano define o número de empresas (CNPJs) e de usuários incluídos.',
-        '2.2. Usuários e empresas acima do limite do plano são cobrados à parte, pelos valores do quadro resumo ou, na falta dele, pelos valores da página de planos no momento da inclusão.',
+        '2.1. A CONTRATANTE escolhe no checkout um dos planos vigentes, o ciclo (mensal ou anual) e a forma de pagamento. Cada plano define o número de empresas (CNPJs) e a franquia mensal de leituras com inteligência artificial. O número de usuários é ilimitado.',
+        '2.2. Empresas acima do limite do plano são cobradas à parte, pelos valores do quadro resumo ou, na falta dele, pelos valores da página de planos no momento da inclusão.',
         '2.3. O preço, o ciclo, as condições promocionais e o valor que passa a vigorar ao fim da promoção são os do quadro resumo, exibidos no checkout e enviados à CONTRATANTE por e-mail junto com este contrato.',
         '2.4. Os preços podem ser reajustados uma vez a cada 12 meses pelo IPCA/IBGE acumulado no período, ou por outro índice que o substitua, com aviso por e-mail com no mínimo 30 dias de antecedência.',
       ],
@@ -159,15 +179,15 @@ export function buildContract(input: ContractInput = {}): ContractDocument {
     {
       heading: '3. Pagamento',
       paragraphs: [
-        '3.1. Os pagamentos são processados pelo Asaas Gestão Financeira Instituição de Pagamento S.A., por Pix, boleto ou cartão de crédito. A CONTRATADA não armazena dados completos de cartão.',
-        '3.2. No ciclo mensal, a cobrança é recorrente a cada mês. No ciclo anual, a cobrança é feita uma vez por ano, no valor total do período.',
-        '3.3. Em caso de atraso superior a 10 (dez) dias, a CONTRATADA pode suspender o acesso até a regularização, após aviso por e-mail. Os dados da CONTRATANTE não são apagados durante a suspensão.',
+        '3.1. Os pagamentos são processados pelo Asaas Gestão Financeira Instituição de Pagamento S.A., por Pix ou cartão de crédito. Os dados do cartão são digitados no ambiente do Asaas; a CONTRATADA não recebe nem armazena o número do cartão.',
+        '3.2. No ciclo mensal, a cobrança é feita no cartão de crédito, de forma recorrente, a cada mês. No ciclo anual, o valor do período é pago no Pix à vista, com nova cobrança automática a cada ano, ou no cartão de crédito em até 12 (doze) parcelas.',
+        '3.3. Em caso de atraso superior a 7 (sete) dias, a CONTRATADA pode suspender o acesso até a regularização, após aviso no sistema. Os dados da CONTRATANTE não são apagados durante a suspensão.',
       ],
     },
     {
       heading: '4. Vigência, renovação e cancelamento',
       paragraphs: [
-        '4.1. O contrato vigora pelo ciclo contratado (mensal ou anual) e se renova automaticamente por períodos iguais, salvo cancelamento.',
+        '4.1. O contrato vigora pelo ciclo contratado (mensal ou anual), a partir da data da contratação, e se renova automaticamente por períodos iguais, salvo cancelamento. No plano anual pago no cartão em parcelas, a renovação ocorre com o pagamento de nova cobrança pela CONTRATANTE, que é avisada no sistema 30 (trinta) dias antes do fim do período; sem renovação, o acesso é suspenso 7 (sete) dias após o fim do período.',
         '4.2. A CONTRATANTE pode cancelar a renovação a qualquer momento pela área Plano e Cobrança do sistema ou pelos canais de atendimento da CONTRATADA. O acesso continua até o fim do ciclo já pago.',
         '4.3. Direito de arrependimento: a CONTRATANTE pode desistir em até 7 (sete) dias corridos da primeira contratação, com devolução integral do valor pago.',
         '4.4. Após o prazo do item 4.3, não há devolução proporcional de ciclos já iniciados, salvo falha da CONTRATADA que impeça o uso do sistema por mais de 5 (cinco) dias úteis consecutivos.',
