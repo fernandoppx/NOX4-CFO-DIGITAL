@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { NoxLogo } from '../brand/NoxLogo';
 import { Plan, User } from '../../types';
-import { fetchActivePlans, formatCurrencyBRL, getActivePromo } from '../../lib/billingService';
+import { fetchActivePlans, formatCurrencyBRL, getActivePromo, planUsersLabel, planCheckoutAmounts } from '../../lib/billingService';
 import { formatBillingErrorMessage } from '../../lib/billingErrorMessages';
 
 interface PlansViewProps {
@@ -86,7 +86,7 @@ export const PlansView: React.FC<PlansViewProps> = ({
 
   // Nova tabela de planos: cada plano (tier) tem versão mensal e anual
   const hasTiers = plans.some((p) => Boolean(p.tier));
-  const [cycle, setCycle] = useState<'monthly' | 'yearly'>('yearly');
+  const [cycle, setCycle] = useState<'monthly' | 'yearly'>('monthly');
 
   const visiblePlans = [...plans]
     .filter((p) => !hasTiers || (cycle === 'yearly' ? isYearlyPlan(p) : !isYearlyPlan(p)))
@@ -165,7 +165,8 @@ export const PlansView: React.FC<PlansViewProps> = ({
           </h1>
 
           <p className="text-sm sm:text-base text-slate-400 leading-relaxed">
-            Comece com sua empresa e aumente sua equipe conforme sua operação crescer.
+            O Essencial mostra se você tem lucro, o Profissional tira o trabalho de lançar e o Grupo junta várias
+            empresas. Todos com usuários ilimitados.
           </p>
         </div>
 
@@ -244,7 +245,7 @@ export const PlansView: React.FC<PlansViewProps> = ({
                   cycle === c ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'
                 }`}
               >
-                {c === 'monthly' ? 'Mensal' : 'Anual · 2 meses grátis'}
+                {c === 'monthly' ? 'Mensal' : 'Anual · até 2 meses grátis'}
               </button>
             ))}
           </div>
@@ -265,6 +266,7 @@ export const PlansView: React.FC<PlansViewProps> = ({
                 : plan.base_price ?? 0;
               const monthlyEquivalent = isYearly ? cyclePrice / 12 : cyclePrice;
               const featured = hasTiers ? Boolean(plan.highlight) : isYearly;
+              const amounts = planCheckoutAmounts(plan);
 
               return (
                 <div
@@ -315,19 +317,31 @@ export const PlansView: React.FC<PlansViewProps> = ({
                           </p>
                         </>
                       ) : (
-                        <>
-                          <div className="flex items-baseline gap-1.5">
-                            <span className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
-                              {formatCurrencyBRL(monthlyEquivalent)}
-                            </span>
-                            <span className="text-xs font-semibold text-slate-400">
-                              {isYearly ? '/mês equivalente' : '/mês'}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-400">
-                            {isYearly ? `${formatCurrencyBRL(cyclePrice)} cobrado anualmente.` : 'Cobrança mensal, cancele quando quiser.'}
-                          </p>
-                        </>
+                        isYearly ? (
+                          <>
+                            <div className="flex items-baseline gap-1.5">
+                              <span className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
+                                {formatCurrencyBRL(amounts.annualPix)}
+                              </span>
+                              <span className="text-xs font-semibold text-slate-400">/ano no Pix</span>
+                            </div>
+                            <p className="text-xs text-slate-400">
+                              Ou {amounts.installments}x de {formatCurrencyBRL(amounts.installmentValue)} no cartão (
+                              {formatCurrencyBRL(amounts.annualCard)}).
+                            </p>
+                            <p className="text-xs font-semibold text-emerald-400">2 meses grátis no Pix · 1 mês grátis no cartão</p>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex items-baseline gap-1.5">
+                              <span className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
+                                {formatCurrencyBRL(monthlyEquivalent)}
+                              </span>
+                              <span className="text-xs font-semibold text-slate-400">/mês</span>
+                            </div>
+                            <p className="text-xs text-slate-400">Cobrança mensal no cartão de crédito.</p>
+                          </>
+                        )
                       )}
                     </div>
 
@@ -342,9 +356,7 @@ export const PlansView: React.FC<PlansViewProps> = ({
 
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <span className="font-medium text-slate-200">
-                          {plan.included_users} {plan.included_users === 1 ? 'usuário incluído' : 'usuários incluídos'}
-                        </span>
+                        <span className="font-medium text-slate-200">{planUsersLabel(plan)}</span>
                       </div>
 
                       {plan.ai_monthly_readings ? (
@@ -365,11 +377,13 @@ export const PlansView: React.FC<PlansViewProps> = ({
                     </div>
 
                     <div className="pt-3 border-t border-slate-800/60 text-xs space-y-1">
-                      <div>
-                        <span className="text-slate-400">Usuário adicional: </span>
-                        <strong className="text-slate-200">{formatCurrencyBRL(plan.extra_user_price)}/mês</strong>
-                      </div>
-                      {plan.extra_company_price ? (
+                      {!plan.unlimited_users && Number(plan.extra_user_price) > 0 ? (
+                        <div>
+                          <span className="text-slate-400">Usuário adicional: </span>
+                          <strong className="text-slate-200">{formatCurrencyBRL(plan.extra_user_price)}/mês</strong>
+                        </div>
+                      ) : null}
+                      {plan.extra_company_price && plan.max_organizations > 1 ? (
                         <div>
                           <span className="text-slate-400">Empresa adicional: </span>
                           <strong className="text-slate-200">{formatCurrencyBRL(plan.extra_company_price)}/mês</strong>
