@@ -30,6 +30,11 @@ export interface Plan {
   extra_company_price?: number | null;
   /** Franquia mensal de leituras com IA do Assistente de Lançamentos, por empresa. */
   ai_monthly_readings?: number | null;
+  /** Anual no cartão: valor total e número de parcelas (o Pix usa annual_price). */
+  annual_card_price?: number | null;
+  annual_card_installments?: number | null;
+  /** Usuários ilimitados (Etapa 2). Quando true, included_users é ignorado. */
+  unlimited_users?: boolean | null;
   /** Promoção (ex.: Black Friday): valor cobrado por ciclo durante promo_cycles ciclos */
   promo_label?: string | null;
   promo_price?: number | null;
@@ -46,6 +51,10 @@ export interface Subscription {
   current_period_end?: string | null;
   created_at?: string;
   plan?: Plan;
+  payment_option?: 'card_monthly' | 'pix_yearly' | 'card_12x' | null;
+  renewal_mode?: 'auto' | 'manual' | null;
+  overdue_since?: string | null;
+  last_invoice_url?: string | null;
 }
 
 export type CompanyRole =
