@@ -64,6 +64,29 @@ export interface PendingEntry {
   opcoesCategoria?: { kind: 'expense' | 'revenue'; ids: string[] } | null;
 }
 
+export interface AlertTarget {
+  id: string;
+  userId: string;
+  organizationId: string;
+  numero: string;
+}
+
+export interface DueExpenseRow {
+  id: string;
+  supplier: string | null;
+  description: string | null;
+  amount: number;
+  due_date: string;
+  status: string;
+}
+
+export interface AlertItem {
+  n: number;
+  expense_id: string;
+  valor: number;
+  vencimento: string;
+}
+
 export interface WhatsappRepo {
   consumeLinkCode(codeHash: string, numero: string): Promise<LinkRecord | null>;
   countRecentFailedAttempts(numeroHash: string, sinceIso: string): Promise<number>;
@@ -96,6 +119,16 @@ export interface WhatsappRepo {
   deleteTransaction(kind: 'expense' | 'revenue', id: string, organizationId: string): Promise<void>;
   uploadAttachment(path: string, bytes: Uint8Array, contentType: string): Promise<void>;
   deleteAttachment(path: string): Promise<void>;
+  // ---- Alertas de contas a pagar ----
+  listAlertTargets(): Promise<AlertTarget[]>;
+  listOpenExpensesDueBy(organizationId: string, untilIso: string): Promise<DueExpenseRow[]>;
+  /** Registra o alerta do dia; false se já existe um para o vínculo nesse dia. */
+  saveAlert(a: { vinculoId: string; organizationId: string; userId: string; dia: string; itens: AlertItem[] }): Promise<boolean>;
+  deleteAlert(vinculoId: string, dia: string): Promise<void>;
+  getLatestAlert(vinculoId: string): Promise<{ dia: string; itens: AlertItem[]; organizationId: string; userId: string } | null>;
+  /** Marca como pagas as despesas ainda em aberto; devolve as que mudaram. */
+  markExpensesPaid(organizationId: string, ids: string[], paidDate: string): Promise<DueExpenseRow[]>;
+  setAlertsEnabled(vinculoId: string, enabled: boolean): Promise<void>;
 }
 
 export class RepoError extends Error {
@@ -403,6 +436,94 @@ export class SupabaseWhatsappRepo implements WhatsappRepo {
       .from(ATTACHMENT_BUCKET)
       .upload(path, bytes, { contentType, upsert: false, cacheControl: '3600' });
     if (error) throw new RepoError('salvar_anexo');
+  }
+
+  async listAlertTargets(): Promise<AlertTarget[]> {
+    const { data, error } = await this.db
+      .from('whatsapp_vinculos')
+      .select('id, user_id, organization_id, numero, organizations!inner(whatsapp_habilitado)')
+      .is('revoked_at', null)
+      .eq('alertas_contas', true)
+      .eq('organizations.whatsapp_habilitado', true);
+    if (error) throw dbError('alvos_alerta', error);
+    return ((data as any[]) || []).map((r) => ({ id: r.id, userId: r.user_id, organizationId: r.organization_id, numero: r.numero }));
+  }
+
+  async listOpenExpensesDueBy(organizationId: string, untilIso: string): Promise<DueExpenseRow[]> {
+    const { data, error } = await this.db
+      .from('expenses')
+      .select('id, company_id, supplier, description, amount, due_date, status, is_equity_movement')
+      .eq('company_id', organizationId)
+      .lte('due_date', untilIso)
+      .order('due_date')
+      .limit(200);
+    if (error) throw dbError('contas_vencendo', error);
+    return ((data as any[]) || [])
+      .filter((r) => r.company_id === organizationId && !r.is_equity_movement)
+      .map((r) => ({
+        id: r.id,
+        supplier: r.supplier ?? null,
+        description: r.description ?? null,
+        amount: Number(r.amount) || 0,
+        due_date: r.due_date,
+        status: r.status,
+      }));
+  }
+
+  async saveAlert(a: { vinculoId: string; organizationId: string; userId: string; dia: string; itens: AlertItem[] }): Promise<boolean> {
+    const { error } = await this.db.from('whatsapp_alertas_contas').insert({
+      vinculo_id: a.vinculoId,
+      organization_id: a.organizationId,
+      user_id: a.userId,
+      dia: a.dia,
+      itens: a.itens,
+    });
+    if (!error) return true;
+    if (error.code === '23505') return false;
+    throw dbError('salvar_alerta', error);
+  }
+
+  async deleteAlert(vinculoId: string, dia: string): Promise<void> {
+    await this.db.from('whatsapp_alertas_contas').delete().eq('vinculo_id', vinculoId).eq('dia', dia);
+  }
+
+  async getLatestAlert(vinculoId: string) {
+    const { data, error } = await this.db
+      .from('whatsapp_alertas_contas')
+      .select('dia, itens, organization_id, user_id')
+      .eq('vinculo_id', vinculoId)
+      .gt('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw dbError('ler_alerta', error);
+    if (!data) return null;
+    return { dia: data.dia, itens: Array.isArray(data.itens) ? data.itens : [], organizationId: data.organization_id, userId: data.user_id };
+  }
+
+  async markExpensesPaid(organizationId: string, ids: string[], paidDate: string): Promise<DueExpenseRow[]> {
+    if (!ids.length) return [];
+    const { data, error } = await this.db
+      .from('expenses')
+      .update({ status: 'paid', paid_date: paidDate, payment_date: paidDate, updated_at: new Date().toISOString() })
+      .eq('company_id', organizationId)
+      .in('id', ids)
+      .or('status.is.null,status.not.in.(paid,pago,cancelled,cancelado,received,recebido)')
+      .select('id, supplier, description, amount, due_date, status');
+    if (error) throw dbError('baixar_contas', error);
+    return ((data as any[]) || []).map((r) => ({
+      id: r.id,
+      supplier: r.supplier ?? null,
+      description: r.description ?? null,
+      amount: Number(r.amount) || 0,
+      due_date: r.due_date,
+      status: r.status,
+    }));
+  }
+
+  async setAlertsEnabled(vinculoId: string, enabled: boolean): Promise<void> {
+    const { error } = await this.db.from('whatsapp_vinculos').update({ alertas_contas: enabled }).eq('id', vinculoId);
+    if (error) throw dbError('preferencia_alerta', error);
   }
 
   async deleteAttachment(path: string) {

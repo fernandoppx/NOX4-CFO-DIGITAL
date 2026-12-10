@@ -8,6 +8,7 @@ import { runQuery, todayInSaoPaulo, QUERY_LABELS } from './financeQueries.js';
 import { classifyWithAi, matchRules, parseLinkCommand, type AiIntentDeps, type Intent } from './whatsappIntent.js';
 import { canonicalNumber, numberHash } from './phone.js';
 import type { WhatsappRepo } from './whatsappRepo.js';
+import { ALERTS_OFF_REPLY, ALERTS_ON_REPLY, handleMarkPaid, hasRecentAlert } from './billAlerts.js';
 import {
   cancelPending,
   chooseCategory,
@@ -34,6 +35,7 @@ export const HELP_REPLY = [
   'Para gastos e lucro, dá para perguntar do mês passado também.',
   '',
   'Para lançar (Proprietário ou Financeiro): envie a foto ou o PDF do comprovante, ou escreva, por exemplo, "paguei 120 de luz ontem no pix". Eu mostro a prévia e só gravo depois do seu SIM.',
+  'Alerta de contas: todo dia às 8h eu aviso as contas atrasadas ou vencendo em até 3 dias. Responda com os números das que já pagou (ex.: 1 3) ou "todas". Para desligar: parar alertas',
   'Para desconectar este número, envie: desvincular',
 ].join('\n');
 
@@ -198,8 +200,37 @@ export async function handleTextMessage(
     case 'cancel':
       result = await cancelPending(link, entryDeps);
       break;
-    case 'choose_category':
-      result = await chooseCategory(intent.n, link, role, entryDeps);
+    case 'choose_category': {
+      // Um número sozinho: escolha de categoria se há prévia esperando categoria;
+      // senão, resposta ao alerta de contas do dia.
+      const pending = await repo.getOpenPending(link.id);
+      if (!pending?.opcoesCategoria && (await hasRecentAlert(repo, link))) {
+        result = await handleMarkPaid({ all: false, numbers: [intent.n] }, link, role, repo, now);
+      } else {
+        result = await chooseCategory(intent.n, link, role, entryDeps);
+      }
+      break;
+    }
+    case 'mark_paid': {
+      if (intent.viaVerb && !intent.all) {
+        // "paguei 50" pode ser um lançamento: só vale como baixa se casar com o alerta.
+        const alert = await repo.getLatestAlert(link.id);
+        const max = alert && alert.organizationId === link.organizationId ? alert.itens.length : 0;
+        if (!max || intent.numbers.some((n) => n < 1 || n > max)) {
+          result = await proposeFromText(text, link, role, entryDeps);
+          break;
+        }
+      }
+      result = await handleMarkPaid(intent.all ? { all: true } : { all: false, numbers: intent.numbers }, link, role, repo, now);
+      break;
+    }
+    case 'alerts_off':
+      await repo.setAlertsEnabled(link.id, false);
+      result = { reply: ALERTS_OFF_REPLY, outcome: 'alerts_off' };
+      break;
+    case 'alerts_on':
+      await repo.setAlertsEnabled(link.id, true);
+      result = { reply: ALERTS_ON_REPLY, outcome: 'alerts_on' };
       break;
     case 'query': {
       const data = await repo.loadFinancialData(link.organizationId);

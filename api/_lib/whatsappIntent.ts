@@ -30,6 +30,10 @@ export type Intent =
   | { kind: 'confirm' }
   | { kind: 'choose_category'; n: number }
   | { kind: 'cancel' }
+  /** Resposta ao alerta de contas. `viaVerb` = veio como "paguei 2" (pode ser lançamento). */
+  | { kind: 'mark_paid'; all: boolean; numbers: number[]; viaVerb: boolean }
+  | { kind: 'alerts_off' }
+  | { kind: 'alerts_on' }
   | { kind: 'unknown'; source: 'rules' | 'ai' | 'ai_unavailable' };
 
 export function normalizeText(text: string): string {
@@ -64,8 +68,22 @@ export function matchRules(text: string): Intent | null {
   // Resposta a uma prévia de lançamento (só palavras exatas).
   if (/^(sim|s|confirmar|confirmo|confirma|confirmado|pode lancar|ok lancar)$/.test(t)) return { kind: 'confirm' };
   if (/^(nao|n|cancelar|cancela|cancelado|descartar)$/.test(t)) return { kind: 'cancel' };
-  // Escolha de categoria numa prévia ("3").
+  // Escolha de categoria numa prévia ("3"). Sem prévia aberta, o assistente trata
+  // como resposta ao alerta de contas.
   if (/^\d{1,2}$/.test(t)) return { kind: 'choose_category', n: Number(t) };
+
+  // Alerta diário de contas.
+  if (/^(parar|desativar|desligar|cancelar|sem) (os )?alertas?( de contas)?$/.test(t)) return { kind: 'alerts_off' };
+  if (/^(ativar|ligar|reativar|voltar) (os )?alertas?( de contas)?$/.test(t)) return { kind: 'alerts_on' };
+  if (/^((ja )?(paguei|pago|pagas?|pagos?) )?(todas|todos|tudo)( pagas?| pagos?)?$/.test(t) && !/^(pago|pagas?|pagos?)$/.test(t)) {
+    return { kind: 'mark_paid', all: true, numbers: [], viaVerb: false };
+  }
+  const listMatch = t.match(/^(?:(?:ja )?(?:paguei|pago|pagas?|pagos?)(?: as| os| a| o)? )?(\d{1,2}(?:(?: e |[ ,]+)\d{1,2})*)(?: (?:pagas?|pagos?))?$/);
+  if (listMatch) {
+    const numbers = listMatch[1].split(/ e |[ ,]+/).filter(Boolean).map(Number);
+    const viaVerb = listMatch[0] !== listMatch[1];
+    if (numbers.length > 1 || viaVerb) return { kind: 'mark_paid', all: false, numbers, viaVerb };
+  }
 
   // Pedido de lançamento: começa com o verbo e tem um número ("paguei 120 de luz").
   if (/^(paguei|pagamos|recebi|recebemos|gastei|comprei|vendi|lanca|lancar|lance|registra|registrar|registre|anota|anotar|anote)\b/.test(t) && /\d/.test(t)) {
