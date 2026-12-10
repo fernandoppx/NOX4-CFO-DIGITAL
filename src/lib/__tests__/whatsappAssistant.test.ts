@@ -1240,3 +1240,58 @@ describe('alerta diário de contas a pagar', () => {
     expect(off.status).toBe(200);
   });
 });
+
+
+// ---------------------------------------------------------------------------
+describe('consultas por mês citado, maior saída e listas (teste do piloto)', () => {
+  const T = '2026-12-15';
+  it('frases do teste real caem na consulta certa', () => {
+    expect(matchRules('Qual foi o meu maior gasto esse mês?', T)).toMatchObject({ tool: 'maior_saida' });
+    expect(matchRules('Me envie por escrito as contas que foram lançadas esse mês', T)).toMatchObject({ tool: 'lista_saidas' });
+    expect(matchRules('Qual foi a saída que tive em novembro?', T)).toMatchObject({ tool: 'lista_saidas', month: '2026-11' });
+    expect(matchRules('Saídas em novembro', T)).toMatchObject({ tool: 'lista_saidas', month: '2026-11' });
+    expect(matchRules('Qual foi minha última saída?', T)).toMatchObject({ tool: 'ultima_saida' });
+    expect(matchRules('quais contas pendentes?', T)).toMatchObject({ tool: 'a_pagar' });
+    expect(matchRules('Quanto gastei em novembro?', T)).toMatchObject({ tool: 'gastos_mes', month: '2026-11' });
+    expect(matchRules('lucro de janeiro', T)).toMatchObject({ tool: 'lucro_mes', month: '2026-01' });
+    expect(matchRules('gastos de fevereiro de 2025', T)).toMatchObject({ month: '2025-02' });
+    expect(matchRules('quais entradas tive esse mês', T)).toMatchObject({ tool: 'lista_entradas' });
+    expect(matchRules('Qual a taxa de churn esse mês?', T)).toBeNull();
+  });
+
+  it('mês futuro sem ano vira o do ano anterior', () => {
+    expect(matchRules('saídas de dezembro', '2026-03-10')).toMatchObject({ month: '2025-12' });
+  });
+
+  it('lista e maior saída usam o mesmo filtro do Fluxo de Caixa (sem sócio, só pagas)', () => {
+    const list = runQuery('lista_saidas', DATA_A, { todayIso: T }).text;
+    expect(list).toContain('Saídas pagas em dezembro de 2026 (2, total ' + formatBRL(2350) + ')');
+    expect(list).toContain('Aluguel Exemplo');
+    expect(list).not.toContain('Sócio');
+    expect(list).not.toContain('Energia Teste');
+    const totalTxt = runQuery('gastos_mes', DATA_A, { todayIso: T }).text;
+    expect(totalTxt).toContain(formatBRL(2350));
+    expect(runQuery('maior_saida', DATA_A, { todayIso: T }).text).toContain(formatBRL(2000) + ' para Aluguel Exemplo');
+    const nov = runQuery('lista_saidas', DATA_A, { todayIso: T, month: '2026-11' }).text;
+    expect(nov).toContain('novembro de 2026 (1, total ' + formatBRL(700) + ')');
+    expect(runQuery('lista_entradas', DATA_A, { todayIso: T }).text).toContain('Consultoria Alfa');
+    expect(runQuery('lista_saidas', DATA_A, { todayIso: T, month: '2026-01' }).text).toContain('Não há pagamentos');
+  });
+
+  it('pelo WhatsApp: "Saídas em novembro" responde a lista de novembro', async () => {
+    const repo = new FakeRepo();
+    repo.link(PHONE, ORG_A);
+    const r = await handleTextMessage('Saídas em novembro', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(r.outcome).toBe('query:lista_saidas:mes_citado:rules');
+    expect(r.reply).toContain('Fornecedor Nov');
+  });
+
+  it('IA: mês pelo número é convertido para AAAA-MM', async () => {
+    const { classifyWithAi } = await import('../../../api/_lib/whatsappIntent');
+    const r = await classifyWithAi('me fala o que saiu no mês 11', [], {
+      todayIso: T,
+      classify: async () => JSON.stringify({ acao: 'consulta', consulta: 'lista_saidas', periodo: 'mes_atual', mes: 11 }),
+    });
+    expect(r.intent).toMatchObject({ kind: 'query', tool: 'lista_saidas', month: '2026-11' });
+  });
+});
