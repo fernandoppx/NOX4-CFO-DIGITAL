@@ -3,8 +3,12 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import { defineConfig } from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
   return {
+    // admin.nox4.com.br: só o painel de administração (scripts/build.mjs).
+    ...(mode === 'admin'
+      ? { build: { rollupOptions: { input: path.resolve(__dirname, 'admin.html') } } }
+      : {}),
     plugins: [
       react(),
       tailwindcss(),
