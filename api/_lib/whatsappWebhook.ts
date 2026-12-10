@@ -195,7 +195,7 @@ interface ProcessCtx {
 
 /** Resultados que já mudaram algo no banco: não repetimos se o envio falhar. */
 const SIDE_EFFECT_OUTCOMES = new Set(['linked', 'unlinked', 'membership_lost']);
-const SIDE_EFFECT_PREFIXES = ['entry_preview', 'confirm_', 'cancel_', 'entry_unreadable', 'category_'];
+const SIDE_EFFECT_PREFIXES = ['entry_preview', 'confirm_', 'cancel_', 'entry_unreadable', 'category_', 'mark_paid_ok', 'alerts_'];
 const hasSideEffect = (outcome: string) =>
   SIDE_EFFECT_OUTCOMES.has(outcome) || SIDE_EFFECT_PREFIXES.some((p) => outcome.startsWith(p));
 

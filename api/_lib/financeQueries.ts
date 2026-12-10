@@ -27,6 +27,9 @@ export const QUERY_TOOLS = [
   'a_receber',
   'saldo',
   'lucro_mes',
+  'maior_saida',
+  'lista_saidas',
+  'lista_entradas',
 ] as const;
 
 export type QueryTool = (typeof QUERY_TOOLS)[number];
@@ -40,7 +43,14 @@ export const QUERY_LABELS: Record<QueryTool, string> = {
   a_receber: 'contas a receber',
   saldo: 'saldo registrado',
   lucro_mes: 'lucro do mês',
+  maior_saida: 'maior saída do mês',
+  lista_saidas: 'lista de saídas do mês',
+  lista_entradas: 'lista de entradas do mês',
 };
+
+/** Consultas que dependem do mês (as demais olham o momento atual). */
+export const MONTHLY_TOOLS: readonly QueryTool[] = ['gastos_mes', 'lucro_mes', 'maior_saida', 'lista_saidas', 'lista_entradas'];
+export const MAX_LIST_ITEMS = 20;
 
 // ---------------------------------------------------------------------------
 // Datas (fuso de São Paulo, como o app)
@@ -67,6 +77,27 @@ const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'jul
 export function monthLabel(yyyyMm: string): string {
   const [y, m] = yyyyMm.split('-').map(Number);
   return `${MONTHS[m - 1]} de ${y}`;
+}
+
+const MONTH_KEYS = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+
+/**
+ * Mês citado no texto já normalizado (sem acento, minúsculo): "novembro",
+ * "novembro de 2025", "11/2026". Sem ano, usa o último mês com esse nome
+ * que não está no futuro. Devolve "AAAA-MM" ou null.
+ */
+export function parseMonthMention(t: string, todayIso: string): string | null {
+  const [ty, tm] = todayIso.split('-').map(Number);
+  const num = t.match(/\b(0?[1-9]|1[0-2])\/(20\d{2})\b/);
+  if (num) return `${num[2]}-${String(Number(num[1])).padStart(2, '0')}`;
+  for (let i = 0; i < 12; i++) {
+    const m = t.match(new RegExp(`\\b${MONTH_KEYS[i]}(?:\\s+(?:de\\s+)?(20\\d{2}))?\\b`));
+    if (!m) continue;
+    const month = i + 1;
+    const year = m[1] ? Number(m[1]) : month > tm ? ty - 1 : ty;
+    return `${year}-${String(month).padStart(2, '0')}`;
+  }
+  return null;
 }
 
 export function formatBRL(value: number): string {
@@ -132,6 +163,64 @@ function spentInMonth(data: CompanyFinancialSnapshot, month: string): string {
   );
 }
 
+function paidInMonth(data: CompanyFinancialSnapshot, month: string) {
+  // Mesmo filtro do Fluxo de Caixa mensal (calculateCashFlow).
+  return data.expenses.filter((e) => {
+    if (!isPaidStatus(e.status) || e.is_equity_movement) return false;
+    const d = getExpensePaymentDate(e);
+    return Boolean(d && d.startsWith(month));
+  });
+}
+
+const expenseLabel = (e: any) => {
+  const who = clean(e.supplier) || clean(e.description) || 'sem descrição';
+  const what = e.supplier && e.description && clean(e.description) !== who ? ` (${clean(e.description)})` : '';
+  return `${who}${what}`;
+};
+
+function biggestOutflow(data: CompanyFinancialSnapshot, month: string): string {
+  const paid = paidInMonth(data, month).sort((a, b) => (b.amount || 0) - (a.amount || 0));
+  const e = paid[0];
+  if (!e) return `Não há pagamentos registrados como pagos em ${monthLabel(month)}.`;
+  return `Sua maior saída paga em ${monthLabel(month)}: ${formatBRL(e.amount || 0)} para ${expenseLabel(e)}, em ${formatDateBR(getExpensePaymentDate(e))}.`;
+}
+
+function listOutflows(data: CompanyFinancialSnapshot, month: string): string {
+  const paid = paidInMonth(data, month).sort((a, b) =>
+    String(getExpensePaymentDate(a)).localeCompare(String(getExpensePaymentDate(b)))
+  );
+  if (!paid.length) return `Não há pagamentos registrados como pagos em ${monthLabel(month)}.`;
+  const total = paid.reduce((s, e) => s + (e.amount || 0), 0);
+  const lines = paid.slice(0, MAX_LIST_ITEMS).map(
+    (e) => `• ${formatDateBR(getExpensePaymentDate(e)).slice(0, 5)} — ${expenseLabel(e)} — ${formatBRL(e.amount || 0)}`
+  );
+  const more = paid.length > MAX_LIST_ITEMS ? [`E mais ${paid.length - MAX_LIST_ITEMS} lançamento(s). Veja todos no app.`] : [];
+  return [
+    `Saídas pagas em ${monthLabel(month)} (${paid.length}, total ${formatBRL(total)}):`,
+    ...lines,
+    ...more,
+    'Regime de caixa, como no Fluxo de Caixa; não inclui retiradas de sócios.',
+  ].join('\n');
+}
+
+function listInflows(data: CompanyFinancialSnapshot, month: string): string {
+  const got = data.revenues
+    .filter((r) => {
+      if (!isReceivedStatus(r.status)) return false;
+      const d = getRevenueReceiptDate(r);
+      return Boolean(d && d.startsWith(month));
+    })
+    .sort((a, b) => String(getRevenueReceiptDate(a)).localeCompare(String(getRevenueReceiptDate(b))));
+  if (!got.length) return `Não há recebimentos registrados em ${monthLabel(month)}.`;
+  const amount = (r: any) => Number(r.net_amount ?? r.gross_amount ?? 0);
+  const total = got.reduce((s, r) => s + amount(r), 0);
+  const lines = got.slice(0, MAX_LIST_ITEMS).map(
+    (r) => `• ${formatDateBR(getRevenueReceiptDate(r)).slice(0, 5)} — ${clean(r.description) || 'sem descrição'} — ${formatBRL(amount(r))}`
+  );
+  const more = got.length > MAX_LIST_ITEMS ? [`E mais ${got.length - MAX_LIST_ITEMS} lançamento(s). Veja todos no app.`] : [];
+  return [`Entradas recebidas em ${monthLabel(month)} (${got.length}, total ${formatBRL(total)}):`, ...lines, ...more].join('\n');
+}
+
 function indicatorsFor(data: CompanyFinancialSnapshot, todayIso: string) {
   const month = todayIso.slice(0, 7);
   const dre = calculateDRE(data.revenues, data.expenses, data.revenueCategories, data.expenseCategories, month);
@@ -188,9 +277,9 @@ function profit(data: CompanyFinancialSnapshot, month: string): string {
 export function runQuery(
   tool: QueryTool,
   data: CompanyFinancialSnapshot,
-  opts: { todayIso: string; period?: QueryPeriod }
+  opts: { todayIso: string; period?: QueryPeriod; month?: string | null }
 ): QueryResult {
-  const month = monthFor(opts.period || 'mes_atual', opts.todayIso);
+  const month = opts.month && /^\d{4}-\d{2}$/.test(opts.month) ? opts.month : monthFor(opts.period || 'mes_atual', opts.todayIso);
   switch (tool) {
     case 'ultima_saida':
       return { tool, text: lastOutflow(data) };
@@ -206,5 +295,11 @@ export function runQuery(
       return { tool, text: balance(data, opts.todayIso) };
     case 'lucro_mes':
       return { tool, text: profit(data, month) };
+    case 'maior_saida':
+      return { tool, text: biggestOutflow(data, month) };
+    case 'lista_saidas':
+      return { tool, text: listOutflows(data, month) };
+    case 'lista_entradas':
+      return { tool, text: listInflows(data, month) };
   }
 }

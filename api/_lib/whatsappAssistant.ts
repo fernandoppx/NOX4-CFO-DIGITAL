@@ -8,6 +8,7 @@ import { runQuery, todayInSaoPaulo, QUERY_LABELS } from './financeQueries.js';
 import { classifyWithAi, matchRules, parseLinkCommand, type AiIntentDeps, type Intent } from './whatsappIntent.js';
 import { canonicalNumber, numberHash } from './phone.js';
 import type { WhatsappRepo } from './whatsappRepo.js';
+import { ALERTS_OFF_REPLY, ALERTS_ON_REPLY, handleMarkPaid, hasRecentAlert } from './billAlerts.js';
 import {
   cancelPending,
   chooseCategory,
@@ -31,9 +32,13 @@ export const HELP_REPLY = [
   '• Quanto tenho para receber?',
   '• Qual meu saldo registrado?',
   '• Qual foi meu lucro este mês?',
-  'Para gastos e lucro, dá para perguntar do mês passado também.',
+  '• Qual foi meu maior gasto este mês?',
+  '• Quais contas paguei este mês? (lista)',
+  '• Quais entradas tive este mês? (lista)',
+  'Para gastos, lucro e listas, dá para citar o mês: "saídas de novembro", "lucro do mês passado".',
   '',
   'Para lançar (Proprietário ou Financeiro): envie a foto ou o PDF do comprovante, ou escreva, por exemplo, "paguei 120 de luz ontem no pix". Eu mostro a prévia e só gravo depois do seu SIM.',
+  'Alerta de contas: todo dia às 8h eu aviso as contas atrasadas ou vencendo em até 3 dias. Responda com os números das que já pagou (ex.: 1 3) ou "todas". Para desligar: parar alertas',
   'Para desconectar este número, envie: desvincular',
 ].join('\n');
 
@@ -46,7 +51,7 @@ export const NOT_LINKED_REPLY = [
 export const MEDIA_SOON_REPLY =
   'Para ler comprovantes, vincule este número primeiro: no app, Configurações → WhatsApp → Gerar código.';
 
-export const UNKNOWN_REPLY = 'Não entendi. ' + HELP_REPLY;
+export const UNKNOWN_REPLY = 'Ainda não sei responder isso pelo WhatsApp. ' + HELP_REPLY;
 export const AI_DOWN_REPLY =
   'Não consegui entender a pergunta agora. Tente com outras palavras ou envie "ajuda" para ver o que eu respondo.';
 export const ORG_DISABLED_REPLY =
@@ -153,11 +158,11 @@ export async function handleTextMessage(
     return r;
   }
 
-  let intent: Intent | null = matchRules(text);
+  let intent: Intent | null = matchRules(text, todayInSaoPaulo(now));
   let usedAi = false;
   if (!intent) {
     const history = await repo.loadContext(link.id, 6, new Date(now.getTime() - CONTEXT_TTL_MS).toISOString());
-    const ai = await classifyWithAi(text, history, deps.ai);
+    const ai = await classifyWithAi(text, history, { ...(deps.ai || {}), todayIso: todayInSaoPaulo(now) });
     usedAi = true;
     intent = ai.intent;
     if (ai.usage.length) {
@@ -198,13 +203,42 @@ export async function handleTextMessage(
     case 'cancel':
       result = await cancelPending(link, entryDeps);
       break;
-    case 'choose_category':
-      result = await chooseCategory(intent.n, link, role, entryDeps);
+    case 'choose_category': {
+      // Um número sozinho: escolha de categoria se há prévia esperando categoria;
+      // senão, resposta ao alerta de contas do dia.
+      const pending = await repo.getOpenPending(link.id);
+      if (!pending?.opcoesCategoria && (await hasRecentAlert(repo, link))) {
+        result = await handleMarkPaid({ all: false, numbers: [intent.n] }, link, role, repo, now);
+      } else {
+        result = await chooseCategory(intent.n, link, role, entryDeps);
+      }
+      break;
+    }
+    case 'mark_paid': {
+      if (intent.viaVerb && !intent.all) {
+        // "paguei 50" pode ser um lançamento: só vale como baixa se casar com o alerta.
+        const alert = await repo.getLatestAlert(link.id);
+        const max = alert && alert.organizationId === link.organizationId ? alert.itens.length : 0;
+        if (!max || intent.numbers.some((n) => n < 1 || n > max)) {
+          result = await proposeFromText(text, link, role, entryDeps);
+          break;
+        }
+      }
+      result = await handleMarkPaid(intent.all ? { all: true } : { all: false, numbers: intent.numbers }, link, role, repo, now);
+      break;
+    }
+    case 'alerts_off':
+      await repo.setAlertsEnabled(link.id, false);
+      result = { reply: ALERTS_OFF_REPLY, outcome: 'alerts_off' };
+      break;
+    case 'alerts_on':
+      await repo.setAlertsEnabled(link.id, true);
+      result = { reply: ALERTS_ON_REPLY, outcome: 'alerts_on' };
       break;
     case 'query': {
       const data = await repo.loadFinancialData(link.organizationId);
-      const q = runQuery(intent.tool, data, { todayIso: todayInSaoPaulo(now), period: intent.period });
-      result = { reply: q.text, outcome: `query:${intent.tool}:${intent.period}:${intent.source}` };
+      const q = runQuery(intent.tool, data, { todayIso: todayInSaoPaulo(now), period: intent.period, month: intent.month });
+      result = { reply: q.text, outcome: `query:${intent.tool}:${intent.month ? 'mes_citado' : intent.period}:${intent.source}` };
       break;
     }
     case 'unknown':
@@ -217,7 +251,7 @@ export async function handleTextMessage(
   // Contexto: o texto do usuário e só o NOME da consulta respondida (sem valores).
   const assistantMemo =
     intent.kind === 'query'
-      ? `[respondido: ${QUERY_LABELS[intent.tool]}${intent.period === 'mes_anterior' ? ' do mês anterior' : ''}]`
+      ? `[respondido: ${QUERY_LABELS[intent.tool]}${intent.month ? ` (${intent.month})` : intent.period === 'mes_anterior' ? ' do mês anterior' : ''}]`
       : intent.kind === 'entry_request' || intent.kind === 'choose_category'
         ? '[respondido: prévia de lançamento]'
         : `[respondido: ${intent.kind}]`;

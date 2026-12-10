@@ -236,6 +236,47 @@ class FakeRepo implements WhatsappRepo {
     this.deletedFiles.push(path);
     this.files.delete(path);
   }
+
+  // ---- Alertas de contas ----
+  alertsOff = new Set<string>();
+  dueRows = new Map<string, any[]>();
+  alerts: Array<{ vinculoId: string; organizationId: string; userId: string; dia: string; itens: any[]; expired?: boolean }> = [];
+  async listAlertTargets() {
+    return this.links
+      .filter((l) => !l.revoked && !this.alertsOff.has(l.id) && !this.disabledOrgs.has(l.organizationId))
+      .map((l) => ({ id: l.id, userId: l.userId, organizationId: l.organizationId, numero: l.numero }));
+  }
+  async listOpenExpensesDueBy(org: string, until: string) {
+    return (this.dueRows.get(org) || []).filter((r) => r.due_date <= until);
+  }
+  async saveAlert(a: any) {
+    if (this.alerts.some((x) => x.vinculoId === a.vinculoId && x.dia === a.dia)) return false;
+    this.alerts.push({ ...a });
+    return true;
+  }
+  async deleteAlert(vinculoId: string, dia: string) {
+    this.alerts = this.alerts.filter((x) => !(x.vinculoId === vinculoId && x.dia === dia));
+  }
+  async getLatestAlert(vinculoId: string) {
+    const a = [...this.alerts].reverse().find((x) => x.vinculoId === vinculoId && !x.expired);
+    return a ? { dia: a.dia, itens: a.itens, organizationId: a.organizationId, userId: a.userId } : null;
+  }
+  paidCalls: Array<{ org: string; ids: string[]; date: string }> = [];
+  async markExpensesPaid(org: string, ids: string[], date: string) {
+    this.paidCalls.push({ org, ids, date });
+    const out: any[] = [];
+    for (const r of this.dueRows.get(org) || []) {
+      if (ids.includes(r.id) && !['paid', 'cancelled'].includes(r.status)) {
+        r.status = 'paid';
+        out.push({ ...r });
+      }
+    }
+    return out;
+  }
+  async setAlertsEnabled(vinculoId: string, enabled: boolean) {
+    if (enabled) this.alertsOff.delete(vinculoId);
+    else this.alertsOff.add(vinculoId);
+  }
 }
 
 const CAT_EXP = '44444444-4444-4444-8444-444444444444';
@@ -613,6 +654,36 @@ describe('SupabaseWhatsappRepo (requisições ao PostgREST)', () => {
     const find = calls.find((u) => u.pathname.endsWith('/whatsapp_vinculos'))!;
     expect(find.searchParams.get('numero')).toBe(`eq.${PHONE}`);
     expect(find.searchParams.get('revoked_at')).toBe('is.null');
+  });
+  it('alertas: baixa só da empresa, só em aberto; alvos só de empresas liberadas', async () => {
+    const bodies: any[] = [];
+    const methods: string[] = [];
+    const { repo, calls } = makeRepo((url, init) => {
+      methods.push(init?.method || 'GET');
+      if (init?.body) bodies.push(JSON.parse(init.body));
+      if (url.pathname.endsWith('/expenses') && init?.method === 'PATCH') return [{ id: 'e1', amount: '10', due_date: '2026-12-10', status: 'paid' }];
+      if (url.pathname.endsWith('/expenses')) return [
+        { id: 'e1', company_id: ORG_A, amount: '10', due_date: '2026-12-10', status: 'pending' },
+        { id: 'e2', company_id: ORG_B, amount: '10', due_date: '2026-12-10', status: 'pending' },
+        { id: 'e3', company_id: ORG_A, amount: '10', due_date: '2026-12-10', status: 'pending', is_equity_movement: true },
+      ];
+      return [];
+    });
+    const changed = await repo.markExpensesPaid(ORG_A, ['e1', 'e2'], '2026-12-15');
+    expect(changed.map((c) => c.id)).toEqual(['e1']);
+    const patch = calls[0];
+    expect(patch.searchParams.get('company_id')).toBe(`eq.${ORG_A}`);
+    expect(patch.searchParams.get('id')).toBe('in.(e1,e2)');
+    expect(patch.searchParams.get('or')).toContain('status.is.null');
+    expect(bodies[0]).toMatchObject({ status: 'paid', paid_date: '2026-12-15', payment_date: '2026-12-15' });
+    const due = await repo.listOpenExpensesDueBy(ORG_A, '2026-12-18');
+    expect(due.map((d) => d.id)).toEqual(['e1']);
+    expect(calls[1].searchParams.get('due_date')).toBe('lte.2026-12-18');
+    await repo.listAlertTargets();
+    const t = calls[2];
+    expect(t.searchParams.get('organizations.whatsapp_habilitado')).toBe('eq.true');
+    expect(t.searchParams.get('alertas_contas')).toBe('eq.true');
+    expect(t.searchParams.get('revoked_at')).toBe('is.null');
   });
 });
 
@@ -1023,5 +1094,204 @@ describe('liberação por empresa e números novos', () => {
       { env: ENV, repo: null, store, fetchImpl: (async (_u: any, init: any) => { sent.push(init.body); return new Response('{}', { status: 201 }); }) as any, log: () => {} }
     );
     expect(sent).toEqual([]);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+import { buildAlertMessage, runBillAlerts, MAX_ALERT_ITEMS } from '../../../api/_lib/billAlerts';
+import { handleBillAlertsCron } from '../../../api/cron/alertas-contas';
+
+describe('alerta diário de contas a pagar', () => {
+  const TODAY = '2026-12-15';
+  const due = (id: string, due_date: string, amount: number, over: any = {}) => ({ id, supplier: `Fornecedor ${id}`, description: null, amount, due_date, status: 'pending', ...over });
+  const setup = () => {
+    const repo = new FakeRepo();
+    const link = repo.link(PHONE, ORG_B); // ORG_B: usuário é owner
+    repo.dueRows.set(ORG_B, [
+      due('x1', '2026-12-10', 400, { status: 'overdue' }),
+      due('x2', '2026-12-15', 150),
+      due('x3', '2026-12-18', 90.5),
+      due('x4', '2026-12-19', 999), // fora da janela (hoje + 3 = 18)
+      due('x5', '2026-12-12', 70, { status: 'paid' }),
+      due('x6', '2026-12-12', 70, { status: 'cancelled' }),
+    ]);
+    return { repo, link };
+  };
+  const run = (repo: FakeRepo, sent: Array<{ n: string; t: string }>, now = NOW) =>
+    runBillAlerts({ repo, now: () => now, delayMs: 0, send: async (n, t) => { sent.push({ n, t }); } });
+
+  it('monta a lista numerada por grupo e ignora pagas, canceladas e fora da janela', () => {
+    const { repo } = setup();
+    const built = buildAlertMessage(repo.dueRows.get(ORG_B)!, TODAY, 'Empresa Beta Fictícia')!;
+    expect(built.itens.map((i) => i.expense_id)).toEqual(['x1', 'x2', 'x3']);
+    expect(built.text).toContain('*Atrasadas*');
+    expect(built.text).toContain('1. Fornecedor x1 — ' + formatBRL(400) + ' (venceu 10/12)');
+    expect(built.text).toContain('*Vencem hoje*');
+    expect(built.text).toContain('3. Fornecedor x3 — ' + formatBRL(90.5) + ' (vence 18/12)');
+    expect(built.text).not.toContain('x4');
+    expect(buildAlertMessage([], TODAY, null)).toBeNull();
+  });
+
+  it('limita a quantidade de itens e avisa o restante', () => {
+    const rows = Array.from({ length: MAX_ALERT_ITEMS + 4 }, (_, i) => due(`y${i}`, '2026-12-14', 10));
+    const built = buildAlertMessage(rows, TODAY, null)!;
+    expect(built.itens).toHaveLength(MAX_ALERT_ITEMS);
+    expect(built.text).toContain('E mais 4 conta(s)');
+  });
+
+  it('cron envia 1 vez por dia, só com conta, só para Proprietário/Financeiro', async () => {
+    const { repo } = setup();
+    repo.link('5511988887777', ORG_A); // viewer em ORG_A: não recebe
+    const sent: Array<{ n: string; t: string }> = [];
+    const s1 = await run(repo, sent);
+    expect(s1).toMatchObject({ targets: 2, sent: 1, skippedNotAllowed: 1 });
+    expect(sent[0].n).toBe(PHONE);
+    const s2 = await run(repo, sent);
+    expect(s2).toMatchObject({ sent: 0, skippedAlreadySent: 1 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('sem conta vencendo não envia nada; empresa bloqueada também não', async () => {
+    const { repo } = setup();
+    repo.dueRows.set(ORG_B, [due('z', '2026-12-30', 10)]);
+    const sent: any[] = [];
+    expect(await run(repo, sent)).toMatchObject({ sent: 0, skippedNothingDue: 1 });
+    const r2 = setup();
+    r2.repo.blocked.add(ORG_B);
+    expect(await run(r2.repo, sent)).toMatchObject({ sent: 0, skippedNotAllowed: 1 });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('falha no envio libera o dia para nova tentativa', async () => {
+    const { repo } = setup();
+    const s = await runBillAlerts({ repo, now: () => NOW, delayMs: 0, send: async () => { throw new Error('x'); } });
+    expect(s.failed).toBe(1);
+    expect(repo.alerts).toHaveLength(0);
+  });
+
+  it('"1 3" marca como pagas só as contas do alerta, da empresa do vínculo, com a data de hoje', async () => {
+    const { repo } = setup();
+    await run(repo, []);
+    const r = await handleTextMessage('1 3', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(r.outcome).toBe('mark_paid_ok');
+    expect(repo.paidCalls).toEqual([{ org: ORG_B, ids: ['x1', 'x3'], date: TODAY }]);
+    expect(r.reply).toContain('1, 3');
+    expect(r.reply).toContain(formatBRL(490.5));
+    const again = await handleTextMessage('1', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(again.outcome).toBe('mark_paid_none');
+    expect(again.reply).toContain('já estava paga');
+  });
+
+  it('"todas" e número fora da lista', async () => {
+    const { repo } = setup();
+    await run(repo, []);
+    const bad = await handleTextMessage('2 9', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(bad.outcome).toBe('mark_paid_invalid');
+    expect(repo.paidCalls).toHaveLength(0);
+    const all = await handleTextMessage('todas', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(all.outcome).toBe('mark_paid_ok');
+    expect(repo.paidCalls[0].ids).toEqual(['x1', 'x2', 'x3']);
+  });
+
+  it('número sozinho com prévia esperando categoria continua sendo escolha de categoria', async () => {
+    const { repo, link } = setup();
+    await run(repo, []);
+    repo.pendings.push({ id: 'pp', vinculoId: link.id, status: 'pendente', opcoesCategoria: { kind: 'expense', ids: [CAT_EXP] }, entradas: [] } as any);
+    const r = await handleTextMessage('1', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(r.outcome.startsWith('category_')).toBe(true);
+    expect(repo.paidCalls).toHaveLength(0);
+  });
+
+  it('"paguei 50" sem alerta correspondente vira pedido de lançamento, não baixa', async () => {
+    const { repo } = setup();
+    await run(repo, []);
+    const r = await handleTextMessage('paguei 50', PHONE, {
+      repo, now: () => NOW, ai: noAi,
+      entries: { interpretText: async () => ({ entries: [], usage: [] }) as any, interpretReceipt: async () => ({}) as any },
+    });
+    expect(repo.paidCalls).toHaveLength(0);
+    expect(r.outcome.startsWith('mark_paid')).toBe(false);
+  });
+
+  it('perfil de consulta não marca como paga', async () => {
+    const repo = new FakeRepo();
+    const link = repo.link(PHONE, ORG_A); // viewer
+    repo.alerts.push({ vinculoId: link.id, organizationId: ORG_A, userId: USER, dia: TODAY, itens: [{ n: 1, expense_id: 'q', valor: 1, vencimento: TODAY }] });
+    const r = await handleTextMessage('1 2', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(r.outcome).toBe('mark_paid_viewer');
+  });
+
+  it('parar alertas / ativar alertas', async () => {
+    const { repo, link } = setup();
+    expect((await handleTextMessage('parar alertas', PHONE, { repo, now: () => NOW, ai: noAi })).outcome).toBe('alerts_off');
+    expect(repo.alertsOff.has(link.id)).toBe(true);
+    expect(await run(repo, [])).toMatchObject({ targets: 0 });
+    expect((await handleTextMessage('ativar alertas', PHONE, { repo, now: () => NOW, ai: noAi })).outcome).toBe('alerts_on');
+    expect(repo.alertsOff.has(link.id)).toBe(false);
+  });
+
+  it('rota do cron exige CRON_SECRET', async () => {
+    const req = (auth?: string) => new Request('https://app.test/api/cron/alertas-contas', { headers: auth ? { authorization: auth } : {} });
+    expect((await handleBillAlertsCron(req('Bearer abc'), {})).status).toBe(401);
+    expect((await handleBillAlertsCron(req(), { CRON_SECRET: 'segredo-cron-teste' })).status).toBe(401);
+    expect((await handleBillAlertsCron(req('Bearer errado'), { CRON_SECRET: 'segredo-cron-teste' })).status).toBe(401);
+    const off = await handleBillAlertsCron(req('Bearer segredo-cron-teste'), { CRON_SECRET: 'segredo-cron-teste', WHATSAPP_ALERTAS_DESLIGADOS: 'true' });
+    expect(off.status).toBe(200);
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+describe('consultas por mês citado, maior saída e listas (teste do piloto)', () => {
+  const T = '2026-12-15';
+  it('frases do teste real caem na consulta certa', () => {
+    expect(matchRules('Qual foi o meu maior gasto esse mês?', T)).toMatchObject({ tool: 'maior_saida' });
+    expect(matchRules('Me envie por escrito as contas que foram lançadas esse mês', T)).toMatchObject({ tool: 'lista_saidas' });
+    expect(matchRules('Qual foi a saída que tive em novembro?', T)).toMatchObject({ tool: 'lista_saidas', month: '2026-11' });
+    expect(matchRules('Saídas em novembro', T)).toMatchObject({ tool: 'lista_saidas', month: '2026-11' });
+    expect(matchRules('Qual foi minha última saída?', T)).toMatchObject({ tool: 'ultima_saida' });
+    expect(matchRules('quais contas pendentes?', T)).toMatchObject({ tool: 'a_pagar' });
+    expect(matchRules('Quanto gastei em novembro?', T)).toMatchObject({ tool: 'gastos_mes', month: '2026-11' });
+    expect(matchRules('lucro de janeiro', T)).toMatchObject({ tool: 'lucro_mes', month: '2026-01' });
+    expect(matchRules('gastos de fevereiro de 2025', T)).toMatchObject({ month: '2025-02' });
+    expect(matchRules('quais entradas tive esse mês', T)).toMatchObject({ tool: 'lista_entradas' });
+    expect(matchRules('Qual a taxa de churn esse mês?', T)).toBeNull();
+  });
+
+  it('mês futuro sem ano vira o do ano anterior', () => {
+    expect(matchRules('saídas de dezembro', '2026-03-10')).toMatchObject({ month: '2025-12' });
+  });
+
+  it('lista e maior saída usam o mesmo filtro do Fluxo de Caixa (sem sócio, só pagas)', () => {
+    const list = runQuery('lista_saidas', DATA_A, { todayIso: T }).text;
+    expect(list).toContain('Saídas pagas em dezembro de 2026 (2, total ' + formatBRL(2350) + ')');
+    expect(list).toContain('Aluguel Exemplo');
+    expect(list).not.toContain('Sócio');
+    expect(list).not.toContain('Energia Teste');
+    const totalTxt = runQuery('gastos_mes', DATA_A, { todayIso: T }).text;
+    expect(totalTxt).toContain(formatBRL(2350));
+    expect(runQuery('maior_saida', DATA_A, { todayIso: T }).text).toContain(formatBRL(2000) + ' para Aluguel Exemplo');
+    const nov = runQuery('lista_saidas', DATA_A, { todayIso: T, month: '2026-11' }).text;
+    expect(nov).toContain('novembro de 2026 (1, total ' + formatBRL(700) + ')');
+    expect(runQuery('lista_entradas', DATA_A, { todayIso: T }).text).toContain('Consultoria Alfa');
+    expect(runQuery('lista_saidas', DATA_A, { todayIso: T, month: '2026-01' }).text).toContain('Não há pagamentos');
+  });
+
+  it('pelo WhatsApp: "Saídas em novembro" responde a lista de novembro', async () => {
+    const repo = new FakeRepo();
+    repo.link(PHONE, ORG_A);
+    const r = await handleTextMessage('Saídas em novembro', PHONE, { repo, now: () => NOW, ai: noAi });
+    expect(r.outcome).toBe('query:lista_saidas:mes_citado:rules');
+    expect(r.reply).toContain('Fornecedor Nov');
+  });
+
+  it('IA: mês pelo número é convertido para AAAA-MM', async () => {
+    const { classifyWithAi } = await import('../../../api/_lib/whatsappIntent');
+    const r = await classifyWithAi('me fala o que saiu no mês 11', [], {
+      todayIso: T,
+      classify: async () => JSON.stringify({ acao: 'consulta', consulta: 'lista_saidas', periodo: 'mes_atual', mes: 11 }),
+    });
+    expect(r.intent).toMatchObject({ kind: 'query', tool: 'lista_saidas', month: '2026-11' });
   });
 });
