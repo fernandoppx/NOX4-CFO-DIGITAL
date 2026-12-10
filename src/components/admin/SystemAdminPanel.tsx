@@ -4,7 +4,9 @@ import {
   Building2,
   CheckCircle2,
   CreditCard,
+  Filter,
   Gift,
+  HeartPulse,
   LayoutDashboard,
   Layers,
   MessageCircle,
@@ -23,12 +25,14 @@ import { AdminBilling } from './AdminBilling';
 import { AdminPlans } from './AdminPlans';
 import { AdminAudit } from './AdminAudit';
 import { AdminTestAccessSection } from './AdminTestAccessSection';
+import { AdminHealth } from './AdminHealth';
+import { AdminFunnel } from './AdminFunnel';
 
 interface SystemAdminPanelProps {
   currentUser: User;
   allCompanies: Company[];
   selectedCompanyId: string;
-  onSelectCompany: (companyId: string) => void;
+  onSelectCompany?: (companyId: string) => void;
   onOpenAppForCompany: (companyId: string) => void;
   onAddCompany?: (comp: Omit<Company, 'id' | 'created_at'>) => void;
 }
@@ -37,6 +41,8 @@ const SECTIONS: Array<{ id: AdminSectionId; label: string; group: string; icon: 
   { id: 'overview', label: 'Visão geral', group: 'Painel', icon: <LayoutDashboard className="w-4 h-4" />, hint: 'Receita, base de clientes, uso e fila de ações.' },
   { id: 'companies', label: 'Empresas', group: 'Clientes', icon: <Building2 className="w-4 h-4" />, hint: 'Todas as empresas, plano, situação, membros e suporte.' },
   { id: 'users', label: 'Usuários', group: 'Clientes', icon: <Users className="w-4 h-4" />, hint: 'Usuários, empresas e papéis, acesso de System Admin.' },
+  { id: 'health', label: 'Saúde e custo de IA', group: 'Clientes', icon: <HeartPulse className="w-4 h-4" />, hint: 'Quanto cada cliente paga, custa de IA e se está usando.' },
+  { id: 'funnel', label: 'Funil', group: 'Clientes', icon: <Filter className="w-4 h-4" />, hint: 'Quem se cadastrou e não comprou.' },
   { id: 'trial', label: 'Acesso de teste', group: 'Clientes', icon: <Gift className="w-4 h-4" />, hint: 'Liberar uma empresa sem cobrança.' },
   { id: 'billing', label: 'Assinaturas e checkouts', group: 'Receita', icon: <CreditCard className="w-4 h-4" />, hint: 'Assinaturas do Asaas, atrasos, faturas e checkouts.' },
   { id: 'plans', label: 'Planos', group: 'Receita', icon: <Layers className="w-4 h-4" />, hint: 'Preços, limites e o que está à venda.' },
@@ -148,6 +154,8 @@ export const SystemAdminPanel: React.FC<SystemAdminPanelProps> = ({
             />
           )}
           {section === 'users' && <AdminUsers currentUserId={currentUser?.id || ''} />}
+          {section === 'health' && <AdminHealth />}
+          {section === 'funnel' && <AdminFunnel />}
           {section === 'trial' && <AdminTestAccessSection />}
           {section === 'billing' && <AdminBilling />}
           {section === 'plans' && <AdminPlans />}

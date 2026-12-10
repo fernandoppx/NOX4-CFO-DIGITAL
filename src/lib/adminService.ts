@@ -164,6 +164,33 @@ async function call<T>(fn: string, args?: Record<string, unknown>): Promise<Res<
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
+export interface AdminHealthRow {
+  organization_id: string;
+  empresa: string;
+  teste: boolean;
+  plano: string | null;
+  status: string | null;
+  mensal_equivalente: number | null;
+  ia_custo_usd_mes: number;
+  ia_leituras_mes: number;
+  cotacao_usd_brl: number | null;
+  ultimo_acesso: string | null;
+  lancamentos_30d: number;
+  whatsapp_lancamentos_30d: number;
+  numeros_whatsapp: number;
+  membros: number;
+  criada_em: string;
+}
+
+export interface AdminFunnelRow {
+  etapa: 'cadastro_sem_empresa' | 'empresa_sem_assinatura' | 'checkout_nao_pago' | string;
+  quando: string;
+  nome: string | null;
+  email: string | null;
+  empresa: string | null;
+  detalhe: string | null;
+}
+
 export const adminService = {
   overview: () => call<AdminOverview>('admin_painel_resumo'),
   companies: async (): Promise<Res<AdminCompanyRow[]>> => {
@@ -193,6 +220,22 @@ export const adminService = {
     call<null>('admin_definir_whatsapp', { p_organization_id: organizationId, p_habilitado: enabled }),
   setPlanActive: (planId: string, active: boolean) =>
     call<null>('admin_definir_plano_ativo', { p_plan_id: planId, p_ativo: active }),
+  health: async (): Promise<Res<AdminHealthRow[]>> => {
+    const r = await call<AdminHealthRow[]>('admin_clientes_saude');
+    return {
+      ...r,
+      data: r.data
+        ? r.data.map((h) => ({
+            ...h,
+            mensal_equivalente: num(h.mensal_equivalente),
+            ia_custo_usd_mes: Number(h.ia_custo_usd_mes || 0),
+            cotacao_usd_brl: num(h.cotacao_usd_brl),
+          }))
+        : null,
+    };
+  },
+  funnel: (days = 90) => call<AdminFunnelRow[]>('admin_funil', { p_dias: days }),
+  setUsdRate: (rate: number) => call<null>('admin_definir_cotacao_usd', { p_cotacao: rate }),
   setSystemAdmin: (userId: string, admin: boolean) =>
     call<null>('admin_definir_system_admin', { p_user_id: userId, p_admin: admin }),
 };

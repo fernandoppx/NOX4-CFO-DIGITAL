@@ -26,6 +26,8 @@ import { AdminRenewalsSection } from './AdminRenewalsSection';
 
 export type AdminSectionId =
   | 'overview'
+  | 'health'
+  | 'funnel'
   | 'companies'
   | 'users'
   | 'billing'
