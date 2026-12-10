@@ -52,6 +52,7 @@ const DRE_GROUP_ORDER = [
 ];
 import { TeamManagementTab } from './TeamManagementTab';
 import { AssistantRulesTab } from './AssistantRulesTab';
+import { WhatsAppTab } from './WhatsAppTab';
 import { formatFinancialErrorMessage } from '../../lib/financialErrorMessages';
 
 interface SettingsViewProps {
@@ -62,7 +63,7 @@ interface SettingsViewProps {
   users: User[];
   currentUserRole?: 'owner' | 'finance' | 'system_admin' | string;
   currentUserId?: string;
-  initialSubTab?: 'team' | 'companies' | 'users' | 'categories' | 'assistant_rules' | 'import' | 'database';
+  initialSubTab?: 'team' | 'companies' | 'users' | 'categories' | 'assistant_rules' | 'whatsapp' | 'import' | 'database';
   onSelectCompany?: (companyId: string) => void;
   onAddCompany: (comp: Omit<Company, 'id' | 'created_at'>) => void;
   onUpdateCompany: (comp: Company) => void;
@@ -114,7 +115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onActionIntercepted,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<
-    'team' | 'companies' | 'users' | 'categories' | 'assistant_rules' | 'import' | 'database'
+    'team' | 'companies' | 'users' | 'categories' | 'assistant_rules' | 'whatsapp' | 'import' | 'database'
   >(initialSubTab && initialSubTab !== 'team' && initialSubTab !== 'users' ? initialSubTab : 'categories');
 
   // Permite abrir direto numa subaba (ex.: "Ver em Configurações > Regras" no Assistente)
@@ -461,6 +462,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           >
             <Sparkles className="w-3.5 h-3.5" />
             <span>Regras do Assistente</span>
+          </button>
+          <button
+            onClick={() => setActiveSubTab('whatsapp')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              activeSubTab === 'whatsapp'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 bg-slate-50 border border-slate-200'
+            }`}
+          >
+            WhatsApp
           </button>
           <button
             onClick={() => setActiveSubTab('import')}
@@ -965,6 +976,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           currentUserRole={currentUserRole}
           categories={categories}
           costCenters={costCenters}
+        />
+      )}
+
+      {activeSubTab === 'whatsapp' && (
+        <WhatsAppTab
+          companyId={currentCompanyId}
+          companyName={companies.find((c) => c.id === currentCompanyId)?.name}
+          isPreviewMode={isPreviewMode}
+          onActionIntercepted={onActionIntercepted}
         />
       )}
 
