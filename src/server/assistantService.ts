@@ -638,6 +638,30 @@ export async function authenticateAndLoadOrgContext(
     };
   }
 
+  return {
+    ok: true,
+    context: await loadOrgAssistantContext(
+      userSupabase,
+      companyId,
+      userId,
+      normalizedRole as 'owner' | 'finance'
+    ),
+  };
+}
+
+/**
+ * Carrega o contexto da empresa usado pela IA (plano de contas, centros, clientes,
+ * produtos, contas, regras aprendidas e fornecedores recentes).
+ * Toda consulta filtra company_id; com o client do usuário vale também a RLS.
+ * Usado pela Edge Function (sessão do app) e pelo WhatsApp (chave de serviço,
+ * com a empresa vinda do vínculo do número).
+ */
+export async function loadOrgAssistantContext(
+  userSupabase: SupabaseClient,
+  companyId: string,
+  userId: string,
+  userRole: 'owner' | 'finance'
+): Promise<AuthenticatedOrgContext> {
   // Carrega dados reais da empresa sob RLS
   const [
     expCatsRes,
@@ -690,21 +714,18 @@ export async function authenticateAndLoadOrgContext(
   }
 
   return {
-    ok: true,
-    context: {
-      userId,
-      userRole: normalizedRole as 'owner' | 'finance',
-      companyId,
-      supabase: userSupabase,
-      expenseCategories,
-      revenueCategories,
-      costCenters,
-      clients,
-      products,
-      bankAccounts,
-      rules,
-      recentSuppliers: recentSuppliers.slice(0, 15),
-    },
+    userId,
+    userRole,
+    companyId,
+    supabase: userSupabase,
+    expenseCategories,
+    revenueCategories,
+    costCenters,
+    clients,
+    products,
+    bankAccounts,
+    rules,
+    recentSuppliers: recentSuppliers.slice(0, 15),
   };
 }
 

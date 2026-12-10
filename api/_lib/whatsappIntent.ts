@@ -27,6 +27,8 @@ export type Intent =
   | { kind: 'unlink' }
   | { kind: 'link'; code: string }
   | { kind: 'entry_request'; source: 'rules' | 'ai' }
+  | { kind: 'confirm' }
+  | { kind: 'cancel' }
   | { kind: 'unknown'; source: 'rules' | 'ai' | 'ai_unavailable' };
 
 export function normalizeText(text: string): string {
@@ -58,6 +60,14 @@ export function matchRules(text: string): Intent | null {
   if (/^(ola|oi|bom dia|boa tarde|boa noite|ola nox4|oi nox4)$/.test(t)) return { kind: 'greeting' };
   if (/^(ajuda|menu|help|comandos|o que voce faz|opcoes)$/.test(t)) return { kind: 'help' };
   if (/^(desvincular|desconectar|sair)$/.test(t)) return { kind: 'unlink' };
+  // Resposta a uma prévia de lançamento (só palavras exatas).
+  if (/^(sim|s|confirmar|confirmo|confirma|confirmado|pode lancar|ok lancar)$/.test(t)) return { kind: 'confirm' };
+  if (/^(nao|n|cancelar|cancela|cancelado|descartar)$/.test(t)) return { kind: 'cancel' };
+
+  // Pedido de lançamento: começa com o verbo e tem um número ("paguei 120 de luz").
+  if (/^(paguei|pagamos|recebi|recebemos|gastei|comprei|vendi|lanca|lancar|lance|registra|registrar|registre|anota|anotar|anote)\b/.test(t) && /\d/.test(t)) {
+    return { kind: 'entry_request', source: 'rules' };
+  }
 
   const period = periodFrom(t);
   const q = (tool: QueryTool): Intent => ({ kind: 'query', tool, period, source: 'rules' });
@@ -71,7 +81,6 @@ export function matchRules(text: string): Intent | null {
   if (/\b(quanto )?(gastei|gastamos|paguei|pagamos)\b|\bgastos? (do|deste|desse|no) mes\b|\bdespesas? (do|deste|desse|no) mes\b/.test(t)) {
     return q('gastos_mes');
   }
-  if (/^(paguei|recebi|lanca|lancar|registra|registrar|anota|anotar)\b/.test(t)) return { kind: 'entry_request', source: 'rules' };
   return null;
 }
 

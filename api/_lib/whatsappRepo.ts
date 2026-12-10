@@ -8,6 +8,10 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import type { BankAccount, Expense, ExpenseCategory, Revenue, RevenueCategory } from '../../src/types/index.js';
 import { mapBankAccountRow, mapExpenseRow } from '../../src/lib/financialRowMappers.js';
+import { loadOrgAssistantContext, type AuthenticatedOrgContext } from '../../src/server/assistantService.js';
+import type { AssistantProposedEntry } from '../../src/types/index.js';
+
+export const ATTACHMENT_BUCKET = 'assistente-anexos';
 
 export interface LinkRecord {
   id: string;
@@ -40,6 +44,24 @@ export interface AiUsageRow {
   request_id: string;
 }
 
+export interface FranchiseStatus {
+  limit: number | null;
+  used: number;
+  plan: string;
+  resetsAt: string;
+}
+
+export interface PendingEntry {
+  id: string;
+  vinculoId: string;
+  organizationId: string;
+  userId: string;
+  origem: 'comprovante' | 'texto';
+  entradas: AssistantProposedEntry[];
+  anexoPath: string | null;
+  expiresAt: string;
+}
+
 export interface WhatsappRepo {
   consumeLinkCode(codeHash: string, numero: string): Promise<LinkRecord | null>;
   countRecentFailedAttempts(numeroHash: string, sinceIso: string): Promise<number>;
@@ -54,6 +76,22 @@ export interface WhatsappRepo {
   appendContext(linkId: string, turns: ContextTurn[], purgeBeforeIso: string): Promise<void>;
   loadFinancialData(organizationId: string): Promise<CompanyFinancialSnapshot>;
   saveAiUsage(rows: AiUsageRow[]): Promise<void>;
+  // ---- Etapa 2B: lançamentos com confirmação ----
+  loadAssistantContext(organizationId: string, userId: string, role: 'owner' | 'finance'): Promise<AuthenticatedOrgContext>;
+  getFranchise(organizationId: string): Promise<FranchiseStatus | null>;
+  /** Cancela pendências abertas do vínculo e devolve os caminhos de anexo delas. */
+  cancelOpenPending(vinculoId: string): Promise<string[]>;
+  createPending(p: Omit<PendingEntry, 'id' | 'expiresAt'>): Promise<PendingEntry>;
+  getOpenPending(vinculoId: string): Promise<(PendingEntry & { expired: boolean }) | null>;
+  /** Trava a pendência para gravar (só uma confirmação vence). */
+  claimPending(id: string): Promise<boolean>;
+  finishPending(id: string, status: 'confirmado' | 'cancelado' | 'expirado' | 'falhou', lancamentos?: unknown): Promise<void>;
+  findExistingByHash(organizationId: string, kind: 'expense' | 'revenue', hash: string): Promise<{ id: string } | null>;
+  insertExpense(row: Record<string, unknown>): Promise<string>;
+  insertRevenue(row: Record<string, unknown>): Promise<string>;
+  deleteTransaction(kind: 'expense' | 'revenue', id: string, organizationId: string): Promise<void>;
+  uploadAttachment(path: string, bytes: Uint8Array, contentType: string): Promise<void>;
+  deleteAttachment(path: string): Promise<void>;
 }
 
 export class RepoError extends Error {
@@ -221,7 +259,146 @@ export class SupabaseWhatsappRepo implements WhatsappRepo {
     const { error } = await this.db.from('assistente_uso_ia').insert(rows);
     if (error) console.log(JSON.stringify({ scope: 'whatsapp-webhook', level: 'warn', action: 'usage_save_failed' }));
   }
+
+  // ---- Etapa 2B ----
+  async loadAssistantContext(organizationId: string, userId: string, role: 'owner' | 'finance') {
+    return loadOrgAssistantContext(this.db, organizationId, userId, role);
+  }
+
+  async getFranchise(organizationId: string): Promise<FranchiseStatus | null> {
+    const { data, error } = await this.db.rpc('assistente_franquia_ia', { p_organization_id: organizationId });
+    if (error) return null;
+    const r = (Array.isArray(data) ? data[0] : data) || {};
+    return {
+      limit: r.limite === null || r.limite === undefined ? null : Number(r.limite),
+      used: Number(r.usadas || 0),
+      plan: String(r.plano || ''),
+      resetsAt: String(r.proximo_mes || ''),
+    };
+  }
+
+  async cancelOpenPending(vinculoId: string): Promise<string[]> {
+    const { data, error } = await this.db
+      .from('whatsapp_lancamentos_pendentes')
+      .update({ status: 'cancelado', resolved_at: new Date().toISOString() })
+      .eq('vinculo_id', vinculoId)
+      .eq('status', 'pendente')
+      .select('anexo_path');
+    if (error) throw dbError('cancelar_pendentes', error);
+    return ((data as any[]) || []).map((r) => r.anexo_path).filter(Boolean);
+  }
+
+  async createPending(p: Omit<PendingEntry, 'id' | 'expiresAt'>): Promise<PendingEntry> {
+    const { data, error } = await this.db
+      .from('whatsapp_lancamentos_pendentes')
+      .insert({
+        vinculo_id: p.vinculoId,
+        organization_id: p.organizationId,
+        user_id: p.userId,
+        origem: p.origem,
+        entradas: p.entradas,
+        anexo_path: p.anexoPath,
+      })
+      .select('*')
+      .single();
+    if (error) throw dbError('criar_pendente', error);
+    return pendingFromRow(data);
+  }
+
+  async getOpenPending(vinculoId: string) {
+    const { data, error } = await this.db
+      .from('whatsapp_lancamentos_pendentes')
+      .select('*')
+      .eq('vinculo_id', vinculoId)
+      .eq('status', 'pendente')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw dbError('ler_pendente', error);
+    if (!data) return null;
+    const p = pendingFromRow(data);
+    return { ...p, expired: Date.parse(p.expiresAt) <= Date.now() };
+  }
+
+  async claimPending(id: string): Promise<boolean> {
+    const { data, error } = await this.db
+      .from('whatsapp_lancamentos_pendentes')
+      .update({ status: 'processando' })
+      .eq('id', id)
+      .eq('status', 'pendente')
+      .gt('expires_at', new Date().toISOString())
+      .select('id');
+    if (error) throw dbError('travar_pendente', error);
+    return Array.isArray(data) && data.length === 1;
+  }
+
+  async finishPending(id: string, status: 'confirmado' | 'cancelado' | 'expirado' | 'falhou', lancamentos?: unknown) {
+    const { error } = await this.db
+      .from('whatsapp_lancamentos_pendentes')
+      .update({ status, resolved_at: new Date().toISOString(), ...(lancamentos !== undefined ? { lancamentos } : {}) })
+      .eq('id', id);
+    if (error) throw dbError('finalizar_pendente', error);
+  }
+
+  async findExistingByHash(organizationId: string, kind: 'expense' | 'revenue', hash: string) {
+    if (!hash) return null;
+    const { data, error } = await this.db
+      .from(kind === 'expense' ? 'expenses' : 'revenues')
+      .select('id')
+      .eq('company_id', organizationId)
+      .eq('hash_deduplicacao', hash)
+      .neq('status', 'cancelled')
+      .limit(1)
+      .maybeSingle();
+    if (error) throw dbError('duplicidade', error);
+    return data ? { id: String(data.id) } : null;
+  }
+
+  async insertExpense(row: Record<string, unknown>): Promise<string> {
+    const { data, error } = await this.db.from('expenses').insert(row).select('id').single();
+    if (error) throw dbError('inserir_despesa', error);
+    return String(data.id);
+  }
+
+  async insertRevenue(row: Record<string, unknown>): Promise<string> {
+    const { data, error } = await this.db.from('revenues').insert(row).select('id').single();
+    if (error) throw dbError('inserir_receita', error);
+    return String(data.id);
+  }
+
+  async deleteTransaction(kind: 'expense' | 'revenue', id: string, organizationId: string) {
+    await this.db
+      .from(kind === 'expense' ? 'expenses' : 'revenues')
+      .delete()
+      .eq('id', id)
+      .eq('company_id', organizationId);
+  }
+
+  async uploadAttachment(path: string, bytes: Uint8Array, contentType: string) {
+    const { error } = await this.db.storage
+      .from(ATTACHMENT_BUCKET)
+      .upload(path, bytes, { contentType, upsert: false, cacheControl: '3600' });
+    if (error) throw new RepoError('salvar_anexo');
+  }
+
+  async deleteAttachment(path: string) {
+    await this.db.storage.from(ATTACHMENT_BUCKET).remove([path]);
+  }
 }
+
+// ---------------------------------------------------------------------------
+// Etapa 2B
+// ---------------------------------------------------------------------------
+const pendingFromRow = (r: any): PendingEntry => ({
+  id: r.id,
+  vinculoId: r.vinculo_id,
+  organizationId: r.organization_id,
+  userId: r.user_id,
+  origem: r.origem,
+  entradas: Array.isArray(r.entradas) ? r.entradas : [],
+  anexoPath: r.anexo_path || null,
+  expiresAt: r.expires_at,
+});
 
 let cached: SupabaseWhatsappRepo | null = null;
 

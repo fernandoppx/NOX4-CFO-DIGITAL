@@ -46,6 +46,7 @@ import {
   createOrganizationRPC, OrganizationCreationDeniedError } from './lib/supabaseAuth';
 
 import { createEmptyDatabase, DatabaseState } from './lib/mockDatabase';
+import { toSystemPaymentMethod } from './lib/financialRowMappers';
 import {
   loadCompanyFinancialData,
   migrateLegacyLocalData,
@@ -1098,16 +1099,6 @@ export default function App() {
   // Assistente de Lançamentos: gravação com confirmação do usuário
   // ---------------------------------------------------------------------------
   // O assistente usa nomes padronizados de forma de pagamento; o sistema grava estes:
-  const toSystemPaymentMethod = (pm?: string | null): string | undefined => {
-    if (!pm) return undefined;
-    const map: Record<string, string | undefined> = {
-      debit_card: 'debit',
-      auto_debit: 'debit_auto',
-      unspecified: undefined,
-    };
-    return pm in map ? map[pm] : pm;
-  };
-
   const handlePersistExpenseFromAssistant = async (
     newExp: Omit<Expense, 'id' | 'created_at'>
   ): Promise<Expense | null> => {

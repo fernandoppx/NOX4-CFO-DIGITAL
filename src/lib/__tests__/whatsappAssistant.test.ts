@@ -18,7 +18,7 @@ import { canonicalNumber } from '../../../api/_lib/phone';
 import { formatBRL, monthFor, runQuery } from '../../../api/_lib/financeQueries';
 import { handleWhatsappWebhook, SECRET_HEADER } from '../../../api/_lib/whatsappWebhook';
 import { MemoryIdempotencyStore } from '../../../api/_lib/idempotency';
-import type { CompanyFinancialSnapshot, ContextTurn, LinkRecord, WhatsappRepo } from '../../../api/_lib/whatsappRepo';
+import type { CompanyFinancialSnapshot, ContextTurn, LinkRecord, PendingEntry, WhatsappRepo } from '../../../api/_lib/whatsappRepo';
 import { calculateCashBalance, calculateDRE } from '../financialEngine';
 
 const NOW = new Date('2026-12-15T15:00:00Z'); // 15/12/2026 12h em São Paulo
@@ -157,7 +157,91 @@ class FakeRepo implements WhatsappRepo {
   async saveAiUsage(rows: any[]) {
     this.usage.push(...rows);
   }
+
+  // ---- Etapa 2B ----
+  franchise: { limit: number | null; used: number; plan: string; resetsAt: string } | null = null;
+  pendings: Array<PendingEntry & { status: string; lancamentos?: any; expired?: boolean }> = [];
+  inserted: Array<{ kind: 'expense' | 'revenue'; row: any; id: string }> = [];
+  existingHashes = new Set<string>();
+  files = new Map<string, number>();
+  deletedFiles: string[] = [];
+  failInsertAt = -1;
+  async loadAssistantContext(org: string, userId: string, role: 'owner' | 'finance') {
+    return { ...CTX, companyId: org, userId, userRole: role } as any;
+  }
+  async getFranchise() {
+    return this.franchise;
+  }
+  async cancelOpenPending(vinculoId: string) {
+    const out: string[] = [];
+    for (const p of this.pendings) {
+      if (p.vinculoId === vinculoId && p.status === 'pendente') {
+        p.status = 'cancelado';
+        if (p.anexoPath) out.push(p.anexoPath);
+      }
+    }
+    return out;
+  }
+  async createPending(p: Omit<PendingEntry, 'id' | 'expiresAt'>) {
+    const row = { ...p, id: `p${this.pendings.length + 1}`, expiresAt: new Date(Date.now() + 1800000).toISOString(), status: 'pendente' };
+    this.pendings.push(row);
+    return row;
+  }
+  async getOpenPending(vinculoId: string) {
+    const p = [...this.pendings].reverse().find((x) => x.vinculoId === vinculoId && x.status === 'pendente');
+    return p ? { ...p, expired: Boolean(p.expired) } : null;
+  }
+  async claimPending(id: string) {
+    const p = this.pendings.find((x) => x.id === id);
+    if (!p || p.status !== 'pendente' || p.expired) return false;
+    p.status = 'processando';
+    return true;
+  }
+  async finishPending(id: string, status: any, lancamentos?: any) {
+    const p = this.pendings.find((x) => x.id === id)!;
+    p.status = status;
+    p.lancamentos = lancamentos;
+  }
+  async findExistingByHash(_org: string, _kind: any, hash: string) {
+    return this.existingHashes.has(hash) || this.inserted.some((i) => i.row.hash_deduplicacao === hash) ? { id: 'x' } : null;
+  }
+  async insertExpense(row: any) {
+    if (this.inserted.length === this.failInsertAt) throw new Error('falha simulada');
+    const id = `exp${this.inserted.length + 1}`;
+    this.inserted.push({ kind: 'expense', row, id });
+    return id;
+  }
+  async insertRevenue(row: any) {
+    if (this.inserted.length === this.failInsertAt) throw new Error('falha simulada');
+    const id = `rev${this.inserted.length + 1}`;
+    this.inserted.push({ kind: 'revenue', row, id });
+    return id;
+  }
+  async deleteTransaction(_kind: any, id: string) {
+    this.inserted = this.inserted.filter((i) => i.id !== id);
+  }
+  async uploadAttachment(path: string, bytes: Uint8Array) {
+    this.files.set(path, bytes.length);
+  }
+  async deleteAttachment(path: string) {
+    this.deletedFiles.push(path);
+    this.files.delete(path);
+  }
 }
+
+const CAT_EXP = '44444444-4444-4444-8444-444444444444';
+const CAT_REV = '55555555-5555-4555-8555-555555555555';
+const CTX = {
+  expenseCategories: [{ id: CAT_EXP, company_id: ORG_A, name: 'Energia', group: 'administrative', type: 'fixed', active: true }],
+  revenueCategories: [{ id: CAT_REV, company_id: ORG_A, name: 'Serviços', type: 'services', active: true }],
+  costCenters: [],
+  clients: [],
+  products: [],
+  bankAccounts: [{ id: 'b1', company_id: ORG_A, name: 'Conta Fictícia', bank: 'Banco Teste', active: true }],
+  rules: [],
+  recentSuppliers: [],
+  supabase: null,
+};
 
 const noAi = { classify: async () => { throw new Error('IA não deveria ser chamada'); } };
 
@@ -508,5 +592,286 @@ describe('SupabaseWhatsappRepo (requisições ao PostgREST)', () => {
     const find = calls.find((u) => u.pathname.endsWith('/whatsapp_vinculos'))!;
     expect(find.searchParams.get('numero')).toBe(`eq.${PHONE}`);
     expect(find.searchParams.get('revoked_at')).toBe('is.null');
+  });
+});
+
+// ===========================================================================
+// Etapa 2B — lançamentos com confirmação
+// ===========================================================================
+import {
+  ALREADY_HANDLED_REPLY,
+  CANCELLED_REPLY,
+  EXPIRED_REPLY,
+  MEDIA_TYPE_REPLY,
+  NO_PENDING_REPLY,
+  VIEWER_ENTRY_REPLY,
+  expenseRow,
+  revenueRow,
+} from '../../../api/_lib/whatsappEntries';
+
+function proposed(over: Record<string, any> = {}) {
+  return {
+    tempId: 't1',
+    kind: 'expense',
+    description: 'Conta de luz',
+    supplier: 'Energia Fictícia SA',
+    category_id: CAT_EXP,
+    amount: 120,
+    cost_nature: 'FIXED',
+    payment_method: 'pix',
+    competence_date: '2026-12-14',
+    due_date: '2026-12-14',
+    paid_date: '2026-12-14',
+    status: 'paid',
+    is_equity_movement: false,
+    conta_bancaria_id: 'b1',
+    origem: 'assistente_comprovante',
+    anexo_url: null,
+    hash_deduplicacao: 'hash-luz-120',
+    card_state: 'pendente',
+    ...over,
+  } as any;
+}
+
+const IMG = { kind: 'image', caption: '', download: async () => ({ base64: Buffer.from('imagem-ficticia').toString('base64'), mimeType: 'image/jpeg', fileName: null }) };
+
+function entrySetup(role = 'finance') {
+  const repo = new FakeRepo();
+  repo.members.set(`${ORG_A}:${USER}`, role);
+  repo.link();
+  const interpretReceipt = vi.fn(async (p: any) => ({ reply: 'ok', needsClarification: false, entries: [proposed({ anexo_url: p.anexoUrl })] }));
+  const interpretText = vi.fn(async () => ({ reply: 'ok', needsClarification: false, entries: [proposed({ origem: 'assistente_texto', hash_deduplicacao: 'hash-txt' })] }));
+  const deps = { repo, now: () => NOW, ai: noAi, entries: { interpretReceipt, interpretText } as any };
+  return { repo, deps, interpretReceipt, interpretText };
+}
+
+describe('2B: comprovante → prévia → confirmação', () => {
+  it('imagem gera prévia, anexa no bucket privado da empresa e não grava nada', async () => {
+    const { repo, deps, interpretReceipt } = entrySetup();
+    const r = await handleTextMessage('', PHONE, deps, IMG);
+    expect(r.outcome).toBe('entry_preview:comprovante:1');
+    expect(r.reply).toContain('*Despesa* — ' + formatBRL(120));
+    expect(r.reply).toContain('Categoria: Energia');
+    expect(r.reply).toContain('Conta: Conta Fictícia');
+    expect(r.reply).toContain('SIM');
+    expect(repo.inserted).toEqual([]);
+    const path = [...repo.files.keys()][0];
+    expect(path.startsWith(`${ORG_A}/`)).toBe(true);
+    expect((interpretReceipt.mock.calls[0] as any[])[0].ctx.companyId).toBe(ORG_A);
+    expect(repo.usage.every((u) => u.rota === 'whatsapp-comprovante')).toBe(true);
+  });
+
+  it('"sim" grava a despesa com as regras do app (origem, criado_por, anexo, hash, Via WhatsApp)', async () => {
+    const { repo, deps } = entrySetup();
+    await handleTextMessage('', PHONE, deps, IMG);
+    const r = await handleTextMessage('SIM', PHONE, deps);
+    expect(r.outcome).toBe('confirm_saved:1');
+    expect(repo.inserted).toHaveLength(1);
+    const row = repo.inserted[0].row;
+    expect(row).toMatchObject({
+      company_id: ORG_A,
+      category_id: CAT_EXP,
+      amount: 120,
+      status: 'paid',
+      paid_date: '2026-12-14',
+      payment_method: 'pix',
+      origem: 'assistente_comprovante',
+      criado_por: USER,
+      hash_deduplicacao: 'hash-luz-120',
+      conta_bancaria_id: 'b1',
+    });
+    expect(String(row.anexo_url).startsWith(`${ORG_A}/`)).toBe(true);
+    expect(row.notes).toContain('Via WhatsApp');
+    expect(repo.pendings[0].status).toBe('confirmado');
+  });
+
+  it('"sim" repetido não grava duas vezes', async () => {
+    const { repo, deps } = entrySetup();
+    await handleTextMessage('', PHONE, deps, IMG);
+    await handleTextMessage('sim', PHONE, deps);
+    const again = await handleTextMessage('sim', PHONE, deps);
+    expect(again.reply).toBe(NO_PENDING_REPLY);
+    expect(repo.inserted).toHaveLength(1);
+  });
+
+  it('corrida: pendência já travada não grava', async () => {
+    const { repo, deps } = entrySetup();
+    await handleTextMessage('', PHONE, deps, IMG);
+    repo.claimPending = async () => false;
+    expect((await handleTextMessage('sim', PHONE, deps)).reply).toBe(ALREADY_HANDLED_REPLY);
+    expect(repo.inserted).toHaveLength(0);
+  });
+
+  it('"não" cancela e apaga o anexo', async () => {
+    const { repo, deps } = entrySetup();
+    await handleTextMessage('', PHONE, deps, IMG);
+    const path = [...repo.files.keys()][0];
+    expect((await handleTextMessage('não', PHONE, deps)).reply).toBe(CANCELLED_REPLY);
+    expect(repo.deletedFiles).toContain(path);
+    expect(repo.inserted).toHaveLength(0);
+  });
+
+  it('prévia expirada não grava', async () => {
+    const { repo, deps } = entrySetup();
+    await handleTextMessage('', PHONE, deps, IMG);
+    repo.pendings[0].expired = true;
+    expect((await handleTextMessage('sim', PHONE, deps)).reply).toBe(EXPIRED_REPLY);
+    expect(repo.inserted).toHaveLength(0);
+    expect(repo.files.size).toBe(0);
+  });
+
+  it('nova prévia substitui a anterior (e apaga o anexo dela)', async () => {
+    const { repo, deps } = entrySetup();
+    await handleTextMessage('', PHONE, deps, IMG);
+    const first = [...repo.files.keys()][0];
+    await handleTextMessage('paguei 80 de internet ontem', PHONE, deps);
+    expect(repo.pendings.map((p) => p.status)).toEqual(['cancelado', 'pendente']);
+    expect(repo.deletedFiles).toContain(first);
+  });
+
+  it('duplicado: não gera prévia nem grava', async () => {
+    const { repo, deps } = entrySetup();
+    repo.existingHashes.add('hash-luz-120');
+    const r = await handleTextMessage('', PHONE, deps, IMG);
+    expect(r.outcome).toBe('entry_duplicate');
+    expect(r.reply).toContain('Já existe');
+    expect(repo.pendings).toHaveLength(0);
+    expect(repo.files.size).toBe(0);
+  });
+
+  it('duplicado criado entre a prévia e o "sim" é pulado', async () => {
+    const { repo, deps } = entrySetup();
+    await handleTextMessage('', PHONE, deps, IMG);
+    repo.existingHashes.add('hash-luz-120');
+    const r = await handleTextMessage('sim', PHONE, deps);
+    expect(r.outcome).toBe('confirm_nothing');
+    expect(repo.inserted).toHaveLength(0);
+  });
+
+  it('comprovante ilegível: pede outra foto, apaga o anexo, sem pendência', async () => {
+    const { repo, deps, interpretReceipt } = entrySetup();
+    interpretReceipt.mockResolvedValueOnce({ reply: 'Não consegui ler o valor.', needsClarification: true, entries: [] } as any);
+    const r = await handleTextMessage('', PHONE, deps, IMG);
+    expect(r.reply).toBe('Não consegui ler o valor.');
+    expect(repo.files.size).toBe(0);
+    expect(repo.pendings).toHaveLength(0);
+  });
+
+  it('falha ao gravar o 2º item desfaz o 1º (tudo ou nada)', async () => {
+    const { repo, deps, interpretText } = entrySetup();
+    interpretText.mockResolvedValueOnce({
+      reply: 'ok', needsClarification: false,
+      entries: [proposed({ hash_deduplicacao: 'h1', installment_label: '1/2' }), proposed({ hash_deduplicacao: 'h2', installment_label: '2/2' })],
+    } as any);
+    await handleTextMessage('paguei 240 em 2x', PHONE, deps);
+    repo.failInsertAt = 1;
+    // O webhook transforma o erro em "Tive um problema…" (testado acima).
+    await expect(handleTextMessage('sim', PHONE, deps)).rejects.toThrow('falha simulada');
+    expect(repo.inserted).toHaveLength(0);
+    expect(repo.pendings[0].status).toBe('falhou');
+  });
+});
+
+describe('2B: permissões, franquia e tipos de mídia', () => {
+  it('Visualizador não lança (nem por foto nem por texto) e a IA não é chamada', async () => {
+    const { deps, interpretReceipt, interpretText } = entrySetup('viewer');
+    expect((await handleTextMessage('', PHONE, deps, IMG)).reply).toBe(VIEWER_ENTRY_REPLY);
+    expect((await handleTextMessage('paguei 50 de luz', PHONE, deps)).reply).toBe(VIEWER_ENTRY_REPLY);
+    expect(interpretReceipt).not.toHaveBeenCalled();
+    expect(interpretText).not.toHaveBeenCalled();
+  });
+
+  it('papel rebaixado para Visualizador depois da prévia: "sim" não grava', async () => {
+    const { repo, deps } = entrySetup('finance');
+    await handleTextMessage('', PHONE, deps, IMG);
+    repo.members.set(`${ORG_A}:${USER}`, 'viewer');
+    expect((await handleTextMessage('sim', PHONE, deps)).reply).toBe(VIEWER_ENTRY_REPLY);
+    expect(repo.inserted).toHaveLength(0);
+  });
+
+  it('franquia esgotada bloqueia leitura (sem baixar o arquivo)', async () => {
+    const { repo, deps, interpretReceipt } = entrySetup();
+    repo.franchise = { limit: 150, used: 150, plan: 'essencial', resetsAt: '2027-01-08T03:00:00Z' };
+    const download = vi.fn(IMG.download);
+    const r = await handleTextMessage('', PHONE, deps, { ...IMG, download });
+    expect(r.outcome).toBe('entry_franchise');
+    expect(r.reply).toContain('150 leituras');
+    expect(download).not.toHaveBeenCalled();
+    expect(interpretReceipt).not.toHaveBeenCalled();
+  });
+
+  it('áudio, vídeo e tipos fora da lista recebem aviso; áudio não é baixado', async () => {
+    const { deps } = entrySetup();
+    const download = vi.fn(IMG.download);
+    expect((await handleTextMessage('', PHONE, deps, { kind: 'audio', caption: '', download })).reply).toBe(MEDIA_TYPE_REPLY);
+    expect(download).not.toHaveBeenCalled();
+    const gif = { kind: 'document', caption: '', download: async () => ({ base64: 'AAAA', mimeType: 'application/zip', fileName: 'x.zip' }) };
+    expect((await handleTextMessage('', PHONE, deps, gif)).reply).toBe(MEDIA_TYPE_REPLY);
+  });
+
+  it('lançamento por texto: prévia, conta na franquia como leitura', async () => {
+    const { repo, deps, interpretText } = entrySetup();
+    const r = await handleTextMessage('paguei 120 de luz ontem no pix', PHONE, deps);
+    expect(r.outcome).toBe('entry_preview:texto:1');
+    expect(interpretText).toHaveBeenCalledTimes(1);
+    expect(repo.files.size).toBe(0);
+    expect(matchRules('quanto paguei este mês')).toMatchObject({ kind: 'query', tool: 'gastos_mes' });
+    expect(matchRules('paguei 120 de luz')).toMatchObject({ kind: 'entry_request' });
+  });
+
+  it('"sim" sem prévia aberta', async () => {
+    const { deps } = entrySetup();
+    expect((await handleTextMessage('sim', PHONE, deps)).reply).toBe(NO_PENDING_REPLY);
+  });
+});
+
+describe('2B: linhas gravadas iguais às do app', () => {
+  it('receita: líquido = bruto − impostos − comissão − outras deduções', () => {
+    const row = revenueRow(
+      proposed({ kind: 'revenue', category_id: CAT_REV, amount: 1000, gross_amount: 1000, tax_percent: 6, commission_percent: 10, other_deductions: 4, status: 'received', received_date: '2026-12-10', payment_method: 'debit_card' }),
+      ORG_A,
+      USER
+    );
+    expect(row).toMatchObject({ gross_amount: 1000, tax_amount: 60, commission_amount: 100, other_deductions: 4, net_amount: 836, received_date: '2026-12-10', status: 'received', payment_method: 'debit', criado_por: USER, client_id: null });
+  });
+
+  it('despesa a pagar: sem data de pagamento; CPF mascarado', () => {
+    const row = expenseRow(proposed({ status: 'pending', paid_date: undefined, description: 'Pagamento 123.456.789-09' }), ORG_A, USER);
+    expect(row).toMatchObject({ status: 'pending', paid_date: null, payment_date: null });
+    expect(String(row.description)).not.toContain('123.456');
+  });
+});
+
+describe('2B: webhook com mídia', () => {
+  const SECRET = 'segredo-de-teste-com-mais-de-24-caracteres';
+  const ENV = { EVOLUTION_API_URL: 'https://evo.test', EVOLUTION_API_KEY: 'k', EVOLUTION_INSTANCE: 'NOX4-CFO', WHATSAPP_WEBHOOK_SECRET: SECRET, WHATSAPP_ALLOWED_NUMBERS: PHONE };
+
+  it('baixa a mídia pela Evolution só quando precisa e responde a prévia', async () => {
+    const { repo, deps: base } = entrySetup();
+    const calls: string[] = [];
+    const sent: string[] = [];
+    const fetchImpl = vi.fn(async (url: any, init: any) => {
+      calls.push(String(url));
+      if (String(url).includes('/chat/getBase64FromMediaMessage/')) {
+        const body = JSON.parse(init.body);
+        expect(body.message.key.id).toBe('IMG1');
+        expect(body.message.message.imageMessage).toBeTruthy();
+        return new Response(JSON.stringify({ base64: Buffer.from('x').toString('base64'), mimetype: 'image/jpeg' }), { status: 200 });
+      }
+      sent.push(JSON.parse(init.body).text);
+      return new Response('{}', { status: 201 });
+    });
+    const res = await handleWhatsappWebhook(
+      new Request('https://app.test/api/webhooks/whatsapp', {
+        method: 'POST',
+        headers: { [SECRET_HEADER]: SECRET },
+        body: JSON.stringify({ event: 'messages.upsert', instance: 'NOX4-CFO', data: { key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: false, id: 'IMG1' }, message: { imageMessage: { mimetype: 'image/jpeg', caption: 'luz de dezembro' } } } }),
+      }),
+      { env: ENV, repo, store: new MemoryIdempotencyStore(), fetchImpl: fetchImpl as any, log: () => {}, now: () => NOW, ai: noAi, entries: base.entries }
+    );
+    expect(res.status).toBe(200);
+    expect(calls[0]).toBe('https://evo.test/chat/getBase64FromMediaMessage/NOX4-CFO');
+    expect(sent[0]).toContain('Confira o lançamento');
+    expect((base.entries.interpretReceipt as any).mock.calls[0][0].caption).toBe('luz de dezembro');
   });
 });
