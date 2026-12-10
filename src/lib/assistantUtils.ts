@@ -6,8 +6,8 @@ import {
   Expense,
   Revenue,
   StandardPaymentMethod,
-} from '../types';
-import { normalizeTransactionStatus } from './financialEngine';
+} from '../types/index.js';
+import { normalizeTransactionStatus } from './financialEngine.js';
 
 export const PAYMENT_METHOD_OPTIONS: Array<{ value: StandardPaymentMethod; label: string }> = [
   { value: 'pix', label: 'Pix' },
