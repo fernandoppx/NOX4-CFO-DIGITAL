@@ -47,6 +47,7 @@ import {
 
 import { createEmptyDatabase, DatabaseState } from './lib/mockDatabase';
 import { toSystemPaymentMethod } from './lib/financialRowMappers';
+import { fetchAllRows } from './lib/supabasePaging';
 import {
   loadCompanyFinancialData,
   migrateLegacyLocalData,
@@ -535,10 +536,10 @@ export default function App() {
     if (!companyId) return;
 
     try {
-      const { data, error } = await supabase
-        .from('revenues')
-        .select('*')
-        .eq('company_id', companyId);
+      // Paginado: o Supabase devolve no máximo 1.000 linhas por consulta.
+      const { data, error } = await fetchAllRows<Revenue>((from, to) =>
+        supabase.from('revenues').select('*').eq('company_id', companyId).order('id').range(from, to)
+      );
 
       if (error) {
         console.error('Erro ao carregar receitas do Supabase:', error);
