@@ -32,7 +32,10 @@ export const HELP_REPLY = [
   '• Quanto tenho para receber?',
   '• Qual meu saldo registrado?',
   '• Qual foi meu lucro este mês?',
-  'Para gastos e lucro, dá para perguntar do mês passado também.',
+  '• Qual foi meu maior gasto este mês?',
+  '• Quais contas paguei este mês? (lista)',
+  '• Quais entradas tive este mês? (lista)',
+  'Para gastos, lucro e listas, dá para citar o mês: "saídas de novembro", "lucro do mês passado".',
   '',
   'Para lançar (Proprietário ou Financeiro): envie a foto ou o PDF do comprovante, ou escreva, por exemplo, "paguei 120 de luz ontem no pix". Eu mostro a prévia e só gravo depois do seu SIM.',
   'Alerta de contas: todo dia às 8h eu aviso as contas atrasadas ou vencendo em até 3 dias. Responda com os números das que já pagou (ex.: 1 3) ou "todas". Para desligar: parar alertas',
@@ -48,7 +51,7 @@ export const NOT_LINKED_REPLY = [
 export const MEDIA_SOON_REPLY =
   'Para ler comprovantes, vincule este número primeiro: no app, Configurações → WhatsApp → Gerar código.';
 
-export const UNKNOWN_REPLY = 'Não entendi. ' + HELP_REPLY;
+export const UNKNOWN_REPLY = 'Ainda não sei responder isso pelo WhatsApp. ' + HELP_REPLY;
 export const AI_DOWN_REPLY =
   'Não consegui entender a pergunta agora. Tente com outras palavras ou envie "ajuda" para ver o que eu respondo.';
 export const ORG_DISABLED_REPLY =
@@ -155,11 +158,11 @@ export async function handleTextMessage(
     return r;
   }
 
-  let intent: Intent | null = matchRules(text);
+  let intent: Intent | null = matchRules(text, todayInSaoPaulo(now));
   let usedAi = false;
   if (!intent) {
     const history = await repo.loadContext(link.id, 6, new Date(now.getTime() - CONTEXT_TTL_MS).toISOString());
-    const ai = await classifyWithAi(text, history, deps.ai);
+    const ai = await classifyWithAi(text, history, { ...(deps.ai || {}), todayIso: todayInSaoPaulo(now) });
     usedAi = true;
     intent = ai.intent;
     if (ai.usage.length) {
@@ -234,8 +237,8 @@ export async function handleTextMessage(
       break;
     case 'query': {
       const data = await repo.loadFinancialData(link.organizationId);
-      const q = runQuery(intent.tool, data, { todayIso: todayInSaoPaulo(now), period: intent.period });
-      result = { reply: q.text, outcome: `query:${intent.tool}:${intent.period}:${intent.source}` };
+      const q = runQuery(intent.tool, data, { todayIso: todayInSaoPaulo(now), period: intent.period, month: intent.month });
+      result = { reply: q.text, outcome: `query:${intent.tool}:${intent.month ? 'mes_citado' : intent.period}:${intent.source}` };
       break;
     }
     case 'unknown':
@@ -248,7 +251,7 @@ export async function handleTextMessage(
   // Contexto: o texto do usuário e só o NOME da consulta respondida (sem valores).
   const assistantMemo =
     intent.kind === 'query'
-      ? `[respondido: ${QUERY_LABELS[intent.tool]}${intent.period === 'mes_anterior' ? ' do mês anterior' : ''}]`
+      ? `[respondido: ${QUERY_LABELS[intent.tool]}${intent.month ? ` (${intent.month})` : intent.period === 'mes_anterior' ? ' do mês anterior' : ''}]`
       : intent.kind === 'entry_request' || intent.kind === 'choose_category'
         ? '[respondido: prévia de lançamento]'
         : `[respondido: ${intent.kind}]`;
