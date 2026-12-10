@@ -15,7 +15,7 @@ import {
   PartnerTransaction,
   BankAccount,
   TransactionStatus,
-} from '../types';
+} from '../types/index.js';
 
 export interface FilterOptions {
   periodMonth?: string; // YYYY-MM

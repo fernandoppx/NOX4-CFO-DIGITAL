@@ -1,8 +1,11 @@
-// Lógica do webhook do WhatsApp (Evolution API 2.3.x) — etapa 1 (protótipo).
+// Lógica do webhook do WhatsApp (Evolution API 2.3.x).
 //
-// Faz só isto: recebe MESSAGES_UPSERT, confere o segredo, ignora o que não é
-// conversa individual de um número autorizado e responde "Olá" com a saudação.
-// Não lê nem grava dados financeiros e não chama IA.
+// Etapa 1: recebe MESSAGES_UPSERT, confere o segredo, ignora o que não é conversa
+// individual de um número autorizado e responde "Olá".
+// Etapa 2A: com o Supabase configurado (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY),
+// números vinculados a um usuário/empresa fazem consultas somente leitura
+// (whatsappAssistant.ts). Sem o Supabase, continua só com o "Olá" da etapa 1.
+// Nada é gravado nas tabelas financeiras.
 //
 // Logs: nunca registram número, nome, conteúdo da mensagem nem credenciais.
 // O id da mensagem aparece só como um resumo (hash) curto.
@@ -10,8 +13,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { EvolutionConfig, EvolutionConfigError, getEvolutionConfig, sendTextMessage } from './evolution.js';
 import { IdempotencyStore, createIdempotencyStore } from './idempotency.js';
+import { numberVariants } from './phone.js';
+import { ERROR_REPLY, GREETING_REPLY, MEDIA_SOON_REPLY, handleTextMessage } from './whatsappAssistant.js';
+import { createWhatsappRepo, type WhatsappRepo } from './whatsappRepo.js';
+import type { AiIntentDeps } from './whatsappIntent.js';
 
-export const GREETING_REPLY = 'Olá! Eu sou o assistente financeiro do NOX4 CFO. Como posso ajudar?';
+export { GREETING_REPLY, numberVariants };
 
 /** Header principal do segredo (configurado em "headers" do webhook na Evolution). */
 export const SECRET_HEADER = 'x-nox4-webhook-secret';
@@ -33,6 +40,10 @@ export interface WebhookDeps {
   store?: IdempotencyStore;
   fetchImpl?: typeof fetch;
   log?: (entry: Record<string, unknown>) => void;
+  /** Repositório do Supabase (etapa 2A). undefined = criar pelo env; null = desligado. */
+  repo?: WhatsappRepo | null;
+  ai?: AiIntentDeps;
+  now?: () => Date;
 }
 
 // ---------------------------------------------------------------------------
@@ -84,19 +95,6 @@ export function normalizeEvent(event: unknown): string {
 
 const digits = (value: string) => value.replace(/\D/g, '');
 
-/**
- * Variações do número para comparar com a lista autorizada. No Brasil, o WhatsApp
- * às vezes identifica o celular sem o 9 extra (55 + DDD + 8 dígitos).
- */
-export function numberVariants(raw: string): string[] {
-  const n = digits(raw);
-  if (!n) return [];
-  const variants = new Set([n]);
-  if (n.startsWith('55') && n.length === 13 && n[4] === '9') variants.add(n.slice(0, 4) + n.slice(5));
-  if (n.startsWith('55') && n.length === 12) variants.add(n.slice(0, 4) + '9' + n.slice(4));
-  return [...variants];
-}
-
 export function parseAllowedNumbers(value: string | undefined): Set<string> {
   const set = new Set<string>();
   for (const item of String(value || '').split(/[,;\s]+/)) {
@@ -116,6 +114,16 @@ export function extractText(message: any): string {
     inner.listResponseMessage?.title ??
     '';
   return typeof text === 'string' ? text : '';
+}
+
+/** Tipo de mídia da mensagem (imagem, documento, áudio...), ou null se não for mídia. */
+export function mediaKind(message: any): string | null {
+  if (!message || typeof message !== 'object') return null;
+  const inner = message.ephemeralMessage?.message || message.viewOnceMessage?.message || message;
+  for (const k of ['imageMessage', 'documentMessage', 'documentWithCaptionMessage', 'audioMessage', 'videoMessage', 'stickerMessage']) {
+    if (inner[k]) return k.replace('Message', '').replace('WithCaption', '');
+  }
+  return null;
 }
 
 /** "Olá", "ola", "Olá!", " OLÁ. " → true. */
@@ -152,14 +160,20 @@ type Outcome =
   | { status: 'replied' }
   | { status: 'error'; httpStatus: number; reason: string };
 
-async function processMessage(
-  item: any,
-  config: EvolutionConfig,
-  allowed: Set<string>,
-  store: IdempotencyStore,
-  fetchImpl: typeof fetch | undefined,
-  log: (e: Record<string, unknown>) => void
-): Promise<Outcome> {
+interface ProcessCtx {
+  config: EvolutionConfig;
+  allowed: Set<string>;
+  store: IdempotencyStore;
+  repo: WhatsappRepo | null;
+  deps: WebhookDeps;
+  log: (e: Record<string, unknown>) => void;
+}
+
+/** Resultados que já mudaram algo no banco: não repetimos se o envio falhar. */
+const SIDE_EFFECT_OUTCOMES = new Set(['linked', 'unlinked', 'membership_lost']);
+
+async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
+  const { config, allowed, store, repo, deps, log } = ctx;
   const key = item?.key;
   const messageId = typeof key?.id === 'string' ? key.id : '';
   if (!key || !messageId) return { status: 'ignored', reason: 'sem_mensagem' };
@@ -175,24 +189,51 @@ async function processMessage(
 
   const number = senderNumber(key);
   if (!number) return { status: 'ignored', reason: 'numero_indisponivel' };
+  // Piloto: a lista de números autorizados continua valendo antes de qualquer coisa.
   if (!numberVariants(number).some((v) => allowed.has(v))) {
     return { status: 'ignored', reason: 'numero_nao_autorizado' };
   }
 
-  // Só responde ao comando desta etapa. Outras mensagens não geram resposta.
-  if (!isGreeting(extractText(item.message))) return { status: 'ignored', reason: 'sem_comando' };
+  const text = extractText(item.message).trim();
+  const media = mediaKind(item.message);
+
+  // Sem Supabase configurado: comportamento da etapa 1 (só "Olá").
+  if (!repo && !isGreeting(text)) return { status: 'ignored', reason: 'sem_comando' };
+  if (repo && !text && !media) return { status: 'ignored', reason: 'sem_comando' };
 
   const idemKey = `${config.instance}:${messageId}`;
   if (!(await store.claim(idemKey))) return { status: 'ignored', reason: 'duplicada' };
 
+  let reply: string;
+  let outcome: string;
   try {
-    await sendTextMessage(config, number, GREETING_REPLY, { fetchImpl });
-    log({ level: 'info', action: 'reply_sent', ref, command: 'saudacao' });
+    if (!repo) {
+      reply = GREETING_REPLY;
+      outcome = 'saudacao';
+    } else if (media && !text) {
+      reply = MEDIA_SOON_REPLY;
+      outcome = `media:${media}`;
+    } else {
+      const r = await handleTextMessage(text, number, { repo, ai: deps.ai, now: deps.now, log });
+      reply = r.reply;
+      outcome = r.outcome;
+    }
+  } catch (error: any) {
+    // Falha ao ler o banco ou interpretar: avisa o usuário sem detalhes.
+    log({ level: 'error', action: 'process_failed', ref, error: String(error?.name || 'erro') });
+    reply = ERROR_REPLY;
+    outcome = 'error';
+  }
+
+  try {
+    await sendTextMessage(config, number, reply, { fetchImpl: deps.fetchImpl });
+    log({ level: 'info', action: 'reply_sent', ref, outcome });
     return { status: 'replied' };
   } catch (error: any) {
-    // Libera a chave para a Evolution poder reenviar o evento e tentarmos de novo.
-    await store.release(idemKey);
-    log({ level: 'error', action: 'reply_failed', ref, httpStatus: error?.status ?? null, error: String(error?.message || 'erro') });
+    // Libera a chave para a Evolution poder reenviar o evento, exceto quando o
+    // processamento já alterou algo (vínculo criado/removido).
+    if (!SIDE_EFFECT_OUTCOMES.has(outcome)) await store.release(idemKey);
+    log({ level: 'error', action: 'reply_failed', ref, outcome, httpStatus: error?.status ?? null, error: String(error?.message || 'erro') });
     return { status: 'error', httpStatus: 502, reason: 'falha_ao_responder' };
   }
 }
@@ -237,13 +278,14 @@ export async function handleWhatsappWebhook(request: Request, deps: WebhookDeps 
 
   const allowed = parseAllowedNumbers(env.WHATSAPP_ALLOWED_NUMBERS);
   const store = deps.store || createIdempotencyStore(env);
+  const repo = deps.repo === undefined ? createWhatsappRepo(env) : deps.repo;
   const items: any[] = Array.isArray(payload?.data) ? payload.data : payload?.data ? [payload.data] : [];
   if (!items.length) return json({ received: true, ignored: 'sem_mensagem' });
 
   const outcomes: Outcome[] = [];
   for (const item of items) {
     try {
-      outcomes.push(await processMessage(item, config, allowed, store, deps.fetchImpl, log));
+      outcomes.push(await processMessage(item, { config, allowed, store, repo, deps, log }));
     } catch (error: any) {
       log({ level: 'error', action: 'process_failed', error: String(error?.message || 'erro') });
       outcomes.push({ status: 'error', httpStatus: 500, reason: 'erro_interno' });

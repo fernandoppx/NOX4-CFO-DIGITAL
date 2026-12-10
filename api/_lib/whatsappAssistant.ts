@@ -1,0 +1,182 @@
+// Assistente financeiro do WhatsApp — etapa 2A: vinculação e consultas somente leitura.
+//
+// Recebe o texto de um número já autorizado (lista do piloto) e devolve o texto da
+// resposta. Não grava lançamentos. Toda leitura de dados é da empresa do vínculo.
+
+import { createHash, randomUUID } from 'node:crypto';
+import { runQuery, todayInSaoPaulo, QUERY_LABELS } from './financeQueries.js';
+import { classifyWithAi, matchRules, parseLinkCommand, type AiIntentDeps, type Intent } from './whatsappIntent.js';
+import { canonicalNumber, numberHash } from './phone.js';
+import type { WhatsappRepo } from './whatsappRepo.js';
+
+export const GREETING_REPLY = 'Olá! Eu sou o assistente financeiro do NOX4 CFO. Como posso ajudar?';
+
+export const HELP_REPLY = [
+  'Posso responder, com os dados registrados no NOX4:',
+  '• Qual foi minha última saída?',
+  '• Qual foi minha última entrada?',
+  '• Quanto gastei este mês?',
+  '• Quanto tenho para pagar?',
+  '• Quanto tenho para receber?',
+  '• Qual meu saldo registrado?',
+  '• Qual foi meu lucro este mês?',
+  'Para gastos e lucro, dá para perguntar do mês passado também.',
+  'Para desconectar este número, envie: desvincular',
+].join('\n');
+
+export const NOT_LINKED_REPLY = [
+  'Este número ainda não está vinculado a uma conta do NOX4.',
+  'No app, abra Configurações → WhatsApp, gere um código e envie aqui:',
+  'vincular 123456',
+].join('\n');
+
+export const MEDIA_SOON_REPLY =
+  'Ainda não leio imagens, PDFs ou áudios por aqui — isso chega na próxima etapa. Por enquanto, envie o comprovante pelo app do NOX4.';
+
+export const ENTRY_SOON_REPLY =
+  'Por enquanto, pelo WhatsApp eu só consulto. Para registrar um lançamento, use o app do NOX4. Logo dá para lançar por aqui também, sempre com a sua confirmação.';
+
+export const UNKNOWN_REPLY = 'Não entendi. ' + HELP_REPLY;
+export const AI_DOWN_REPLY =
+  'Não consegui entender a pergunta agora. Tente com outras palavras ou envie "ajuda" para ver o que eu respondo.';
+export const BLOCKED_REPLY =
+  'O acesso da sua empresa ao NOX4 está suspenso. Regularize pelo app para voltar a consultar por aqui.';
+export const NO_ACCESS_REPLY =
+  'Seu usuário não tem mais acesso à empresa vinculada a este número. O vínculo foi removido. Gere um novo código no app, se precisar.';
+export const LINK_FAIL_REPLY = 'Código inválido ou expirado. Gere um novo no app (Configurações → WhatsApp) e envie "vincular" seguido do código.';
+export const LINK_LOCKED_REPLY = 'Muitas tentativas com código errado. Aguarde uma hora e gere um novo código no app.';
+export const ERROR_REPLY = 'Tive um problema para consultar seus dados agora. Tente de novo em alguns minutos.';
+
+const MAX_FAILED_LINK_ATTEMPTS = 5;
+const CONTEXT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export interface AssistantDeps {
+  repo: WhatsappRepo;
+  now?: () => Date;
+  ai?: AiIntentDeps;
+  log?: (entry: Record<string, unknown>) => void;
+}
+
+export interface AssistantResult {
+  reply: string;
+  /** Resumo seguro para log (sem número, texto nem valores). */
+  outcome: string;
+}
+
+const hashCode = (code: string) => createHash('sha256').update(code).digest('hex');
+
+async function handleLink(code: string, rawNumber: string, deps: AssistantDeps): Promise<AssistantResult> {
+  const repo = deps.repo;
+  const now = deps.now ? deps.now() : new Date();
+  const nHash = numberHash(rawNumber);
+  const since = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+  if ((await repo.countRecentFailedAttempts(nHash, since)) >= MAX_FAILED_LINK_ATTEMPTS) {
+    return { reply: LINK_LOCKED_REPLY, outcome: 'link_locked' };
+  }
+  const link = await repo.consumeLinkCode(hashCode(code), canonicalNumber(rawNumber));
+  if (!link) {
+    await repo.recordFailedAttempt(nHash);
+    return { reply: LINK_FAIL_REPLY, outcome: 'link_failed' };
+  }
+  const org = (await repo.getOrganizationName(link.organizationId)) || 'sua empresa';
+  return {
+    reply: `Pronto! Este número foi vinculado a ${org} no NOX4.\n\n${HELP_REPLY}`,
+    outcome: 'linked',
+  };
+}
+
+/** Processa o texto de um número autorizado e devolve a resposta. */
+export async function handleTextMessage(text: string, rawNumber: string, deps: AssistantDeps): Promise<AssistantResult> {
+  const repo = deps.repo;
+  const now = deps.now ? deps.now() : new Date();
+
+  const code = parseLinkCommand(text);
+  if (code) return handleLink(code, rawNumber, deps);
+
+  const link = await repo.findActiveLink(canonicalNumber(rawNumber));
+  if (!link) {
+    // Etapa 1 continua: "Olá" responde mesmo sem vínculo.
+    const rules = matchRules(text);
+    if (rules?.kind === 'greeting') return { reply: `${GREETING_REPLY}\n\n${NOT_LINKED_REPLY}`, outcome: 'greeting_unlinked' };
+    return { reply: NOT_LINKED_REPLY, outcome: 'not_linked' };
+  }
+
+  // Permissão revalidada a cada mensagem: o usuário precisa continuar na empresa.
+  const role = await repo.getMemberRole(link.organizationId, link.userId);
+  if (!role) {
+    await repo.revokeLink(link.id);
+    return { reply: NO_ACCESS_REPLY, outcome: 'membership_lost' };
+  }
+  if (await repo.isAccessBlocked(link.organizationId, link.userId)) {
+    return { reply: BLOCKED_REPLY, outcome: 'access_blocked' };
+  }
+  await repo.touchLink(link.id);
+
+  let intent: Intent | null = matchRules(text);
+  let usedAi = false;
+  if (!intent) {
+    const history = await repo.loadContext(link.id, 6, new Date(now.getTime() - CONTEXT_TTL_MS).toISOString());
+    const ai = await classifyWithAi(text, history, deps.ai);
+    usedAi = true;
+    intent = ai.intent;
+    if (ai.usage.length) {
+      const requestId = randomUUID();
+      await repo.saveAiUsage(
+        ai.usage.map((u) => ({
+          organization_id: link.organizationId,
+          user_id: link.userId,
+          rota: 'whatsapp-consulta',
+          provedor: u.provider,
+          modelo: u.model,
+          tokens_entrada: u.inputTokens,
+          tokens_saida: u.outputTokens,
+          custo_usd: u.costUsd,
+          request_id: requestId,
+        }))
+      );
+    }
+  }
+
+  let result: AssistantResult;
+  switch (intent.kind) {
+    case 'greeting':
+      result = { reply: `${GREETING_REPLY}\n\n${HELP_REPLY}`, outcome: 'greeting' };
+      break;
+    case 'help':
+      result = { reply: HELP_REPLY, outcome: 'help' };
+      break;
+    case 'unlink':
+      await repo.revokeLink(link.id);
+      return { reply: 'Número desvinculado do NOX4. Para vincular de novo, gere um código no app.', outcome: 'unlinked' };
+    case 'entry_request':
+      result = { reply: ENTRY_SOON_REPLY, outcome: 'entry_request' };
+      break;
+    case 'query': {
+      const data = await repo.loadFinancialData(link.organizationId);
+      const q = runQuery(intent.tool, data, { todayIso: todayInSaoPaulo(now), period: intent.period });
+      result = { reply: q.text, outcome: `query:${intent.tool}:${intent.period}:${intent.source}` };
+      break;
+    }
+    case 'unknown':
+    default:
+      result = intent.kind === 'unknown' && intent.source === 'ai_unavailable'
+        ? { reply: AI_DOWN_REPLY, outcome: 'ai_unavailable' }
+        : { reply: UNKNOWN_REPLY, outcome: 'unknown' };
+  }
+
+  // Contexto: o texto do usuário e só o NOME da consulta respondida (sem valores).
+  const assistantMemo =
+    intent.kind === 'query'
+      ? `[respondido: ${QUERY_LABELS[intent.tool]}${intent.period === 'mes_anterior' ? ' do mês anterior' : ''}]`
+      : `[respondido: ${intent.kind}]`;
+  await repo.appendContext(
+    link.id,
+    [
+      { papel: 'user', conteudo: String(text).slice(0, 500) },
+      { papel: 'assistant', conteudo: assistantMemo },
+    ],
+    new Date(now.getTime() - CONTEXT_TTL_MS).toISOString()
+  );
+  if (usedAi) result.outcome += ':ai';
+  return result;
+}
