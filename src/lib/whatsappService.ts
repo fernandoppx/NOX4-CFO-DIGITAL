@@ -19,6 +19,13 @@ const message = (error: any, fallback: string) => {
   return raw && !raw.startsWith('{') && raw.length < 200 ? raw : fallback;
 };
 
+/** A empresa está liberada para o WhatsApp? (definido pelo System Admin) */
+export async function isWhatsappEnabledForCompany(organizationId: string): Promise<boolean | null> {
+  const { data, error } = await supabase.rpc('whatsapp_empresa_habilitada', { p_organization_id: organizationId });
+  if (error) return null;
+  return Boolean(data);
+}
+
 export async function generateWhatsappLinkCode(
   organizationId: string
 ): Promise<{ data: WhatsappLinkCode | null; error: string | null }> {
