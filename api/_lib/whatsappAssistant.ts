@@ -8,6 +8,16 @@ import { runQuery, todayInSaoPaulo, QUERY_LABELS } from './financeQueries.js';
 import { classifyWithAi, matchRules, parseLinkCommand, type AiIntentDeps, type Intent } from './whatsappIntent.js';
 import { canonicalNumber, numberHash } from './phone.js';
 import type { WhatsappRepo } from './whatsappRepo.js';
+import {
+  cancelPending,
+  confirmPending,
+  proposeFromMedia,
+  proposeFromText,
+  type EntryDeps,
+  type MediaInput,
+} from './whatsappEntries.js';
+
+export type { MediaInput };
 
 export const GREETING_REPLY = 'Olá! Eu sou o assistente financeiro do NOX4 CFO. Como posso ajudar?';
 
@@ -21,6 +31,8 @@ export const HELP_REPLY = [
   '• Qual meu saldo registrado?',
   '• Qual foi meu lucro este mês?',
   'Para gastos e lucro, dá para perguntar do mês passado também.',
+  '',
+  'Para lançar (Proprietário ou Financeiro): envie a foto ou o PDF do comprovante, ou escreva, por exemplo, "paguei 120 de luz ontem no pix". Eu mostro a prévia e só gravo depois do seu SIM.',
   'Para desconectar este número, envie: desvincular',
 ].join('\n');
 
@@ -31,10 +43,7 @@ export const NOT_LINKED_REPLY = [
 ].join('\n');
 
 export const MEDIA_SOON_REPLY =
-  'Ainda não leio imagens, PDFs ou áudios por aqui — isso chega na próxima etapa. Por enquanto, envie o comprovante pelo app do NOX4.';
-
-export const ENTRY_SOON_REPLY =
-  'Por enquanto, pelo WhatsApp eu só consulto. Para registrar um lançamento, use o app do NOX4. Logo dá para lançar por aqui também, sempre com a sua confirmação.';
+  'Para ler comprovantes, vincule este número primeiro: no app, Configurações → WhatsApp → Gerar código.';
 
 export const UNKNOWN_REPLY = 'Não entendi. ' + HELP_REPLY;
 export const AI_DOWN_REPLY =
@@ -55,6 +64,8 @@ export interface AssistantDeps {
   now?: () => Date;
   ai?: AiIntentDeps;
   log?: (entry: Record<string, unknown>) => void;
+  /** Substitui a leitura de comprovante/texto (testes). */
+  entries?: Pick<EntryDeps, 'interpretReceipt' | 'interpretText'>;
 }
 
 export interface AssistantResult {
@@ -85,16 +96,26 @@ async function handleLink(code: string, rawNumber: string, deps: AssistantDeps):
   };
 }
 
-/** Processa o texto de um número autorizado e devolve a resposta. */
-export async function handleTextMessage(text: string, rawNumber: string, deps: AssistantDeps): Promise<AssistantResult> {
+/**
+ * Processa a mensagem de um número autorizado e devolve a resposta.
+ * `media` vem preenchido quando a mensagem é imagem/PDF/áudio (o texto é a legenda).
+ */
+export async function handleTextMessage(
+  text: string,
+  rawNumber: string,
+  deps: AssistantDeps,
+  media?: MediaInput
+): Promise<AssistantResult> {
   const repo = deps.repo;
   const now = deps.now ? deps.now() : new Date();
+  const entryDeps: EntryDeps = { repo, now: deps.now, ...(deps.entries || {}) };
 
-  const code = parseLinkCommand(text);
+  const code = media ? null : parseLinkCommand(text);
   if (code) return handleLink(code, rawNumber, deps);
 
   const link = await repo.findActiveLink(canonicalNumber(rawNumber));
   if (!link) {
+    if (media) return { reply: MEDIA_SOON_REPLY, outcome: 'media_unlinked' };
     // Etapa 1 continua: "Olá" responde mesmo sem vínculo.
     const rules = matchRules(text);
     if (rules?.kind === 'greeting') return { reply: `${GREETING_REPLY}\n\n${NOT_LINKED_REPLY}`, outcome: 'greeting_unlinked' };
@@ -111,6 +132,20 @@ export async function handleTextMessage(text: string, rawNumber: string, deps: A
     return { reply: BLOCKED_REPLY, outcome: 'access_blocked' };
   }
   await repo.touchLink(link.id);
+
+  // Comprovante: não passa pela classificação de intenção.
+  if (media) {
+    const r = await proposeFromMedia(media, link, role, entryDeps);
+    await repo.appendContext(
+      link.id,
+      [
+        { papel: 'user', conteudo: `[enviou ${media.kind === 'document' ? 'um documento' : media.kind === 'image' ? 'uma imagem' : 'uma mídia'}]` },
+        { papel: 'assistant', conteudo: '[respondido: prévia de lançamento]' },
+      ],
+      new Date(now.getTime() - CONTEXT_TTL_MS).toISOString()
+    );
+    return r;
+  }
 
   let intent: Intent | null = matchRules(text);
   let usedAi = false;
@@ -149,7 +184,13 @@ export async function handleTextMessage(text: string, rawNumber: string, deps: A
       await repo.revokeLink(link.id);
       return { reply: 'Número desvinculado do NOX4. Para vincular de novo, gere um código no app.', outcome: 'unlinked' };
     case 'entry_request':
-      result = { reply: ENTRY_SOON_REPLY, outcome: 'entry_request' };
+      result = await proposeFromText(text, link, role, entryDeps);
+      break;
+    case 'confirm':
+      result = await confirmPending(link, role, entryDeps);
+      break;
+    case 'cancel':
+      result = await cancelPending(link, entryDeps);
       break;
     case 'query': {
       const data = await repo.loadFinancialData(link.organizationId);
@@ -168,7 +209,9 @@ export async function handleTextMessage(text: string, rawNumber: string, deps: A
   const assistantMemo =
     intent.kind === 'query'
       ? `[respondido: ${QUERY_LABELS[intent.tool]}${intent.period === 'mes_anterior' ? ' do mês anterior' : ''}]`
-      : `[respondido: ${intent.kind}]`;
+      : intent.kind === 'entry_request'
+        ? '[respondido: prévia de lançamento]'
+        : `[respondido: ${intent.kind}]`;
   await repo.appendContext(
     link.id,
     [

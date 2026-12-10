@@ -11,10 +11,10 @@
 // O id da mensagem aparece só como um resumo (hash) curto.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { EvolutionConfig, EvolutionConfigError, getEvolutionConfig, sendTextMessage } from './evolution.js';
+import { EvolutionConfig, EvolutionConfigError, getEvolutionConfig, getMediaBase64, sendTextMessage } from './evolution.js';
 import { IdempotencyStore, createIdempotencyStore } from './idempotency.js';
 import { numberVariants } from './phone.js';
-import { ERROR_REPLY, GREETING_REPLY, MEDIA_SOON_REPLY, handleTextMessage } from './whatsappAssistant.js';
+import { ERROR_REPLY, GREETING_REPLY, handleTextMessage, type AssistantDeps } from './whatsappAssistant.js';
 import { createWhatsappRepo, type WhatsappRepo } from './whatsappRepo.js';
 import type { AiIntentDeps } from './whatsappIntent.js';
 
@@ -44,6 +44,8 @@ export interface WebhookDeps {
   repo?: WhatsappRepo | null;
   ai?: AiIntentDeps;
   now?: () => Date;
+  /** Substitui a leitura de comprovante/texto (testes). */
+  entries?: AssistantDeps['entries'];
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +128,19 @@ export function mediaKind(message: any): string | null {
   return null;
 }
 
+/** Legenda de imagem/documento. */
+export function mediaCaption(message: any): string {
+  if (!message || typeof message !== 'object') return '';
+  const inner = message.ephemeralMessage?.message || message.viewOnceMessage?.message || message;
+  const c =
+    inner.imageMessage?.caption ??
+    inner.documentMessage?.caption ??
+    inner.documentWithCaptionMessage?.message?.documentMessage?.caption ??
+    inner.videoMessage?.caption ??
+    '';
+  return typeof c === 'string' ? c : '';
+}
+
 /** "Olá", "ola", "Olá!", " OLÁ. " → true. */
 export function isGreeting(text: string): boolean {
   const normalized = text
@@ -171,6 +186,9 @@ interface ProcessCtx {
 
 /** Resultados que já mudaram algo no banco: não repetimos se o envio falhar. */
 const SIDE_EFFECT_OUTCOMES = new Set(['linked', 'unlinked', 'membership_lost']);
+const SIDE_EFFECT_PREFIXES = ['entry_preview', 'confirm_', 'cancel_', 'entry_unreadable'];
+const hasSideEffect = (outcome: string) =>
+  SIDE_EFFECT_OUTCOMES.has(outcome) || SIDE_EFFECT_PREFIXES.some((p) => outcome.startsWith(p));
 
 async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
   const { config, allowed, store, repo, deps, log } = ctx;
@@ -194,12 +212,14 @@ async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
     return { status: 'ignored', reason: 'numero_nao_autorizado' };
   }
 
-  const text = extractText(item.message).trim();
   const media = mediaKind(item.message);
+  const text = (media ? mediaCaption(item.message) : extractText(item.message)).trim();
 
   // Sem Supabase configurado: comportamento da etapa 1 (só "Olá").
   if (!repo && !isGreeting(text)) return { status: 'ignored', reason: 'sem_comando' };
   if (repo && !text && !media) return { status: 'ignored', reason: 'sem_comando' };
+  // Sem Supabase, mídia nunca é processada.
+  if (!repo && media) return { status: 'ignored', reason: 'sem_comando' };
 
   const idemKey = `${config.instance}:${messageId}`;
   if (!(await store.claim(idemKey))) return { status: 'ignored', reason: 'duplicada' };
@@ -210,11 +230,16 @@ async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
     if (!repo) {
       reply = GREETING_REPLY;
       outcome = 'saudacao';
-    } else if (media && !text) {
-      reply = MEDIA_SOON_REPLY;
-      outcome = `media:${media}`;
     } else {
-      const r = await handleTextMessage(text, number, { repo, ai: deps.ai, now: deps.now, log });
+      const mediaInput = media
+        ? {
+            kind: media,
+            caption: text,
+            // Baixa só quando o número está vinculado e pode lançar (decidido no assistente).
+            download: () => getMediaBase64(config, { key: item.key, message: item.message }, { fetchImpl: deps.fetchImpl }),
+          }
+        : undefined;
+      const r = await handleTextMessage(text, number, { repo, ai: deps.ai, now: deps.now, log, entries: deps.entries }, mediaInput);
       reply = r.reply;
       outcome = r.outcome;
     }
@@ -232,7 +257,7 @@ async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
   } catch (error: any) {
     // Libera a chave para a Evolution poder reenviar o evento, exceto quando o
     // processamento já alterou algo (vínculo criado/removido).
-    if (!SIDE_EFFECT_OUTCOMES.has(outcome)) await store.release(idemKey);
+    if (!hasSideEffect(outcome)) await store.release(idemKey);
     log({ level: 'error', action: 'reply_failed', ref, outcome, httpStatus: error?.status ?? null, error: String(error?.message || 'erro') });
     return { status: 'error', httpStatus: 502, reason: 'falha_ao_responder' };
   }

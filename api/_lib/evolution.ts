@@ -84,3 +84,55 @@ export async function sendTextMessage(
     clearTimeout(timer);
   }
 }
+
+export interface EvolutionMedia {
+  base64: string;
+  mimeType: string;
+  fileName: string | null;
+}
+
+/**
+ * Baixa a mídia de uma mensagem recebida, sob demanda (sem ligar Base64 no webhook).
+ * Evolution API v2: POST {url}/chat/getBase64FromMediaMessage/{instance}
+ * body { message: { key, message }, convertToMp4: false }  →  { base64, mimetype, fileName, ... }.
+ * Mandamos a mensagem completa do webhook (key + message) para a Evolution conseguir
+ * baixar mesmo sem guardar mensagens no banco dela.
+ */
+export async function getMediaBase64(
+  config: EvolutionConfig,
+  webhookItem: { key: any; message: any },
+  options: { timeoutMs?: number; fetchImpl?: typeof fetch } = {}
+): Promise<EvolutionMedia> {
+  const fetchImpl = options.fetchImpl || fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 20000);
+  try {
+    const response = await fetchImpl(
+      `${config.apiUrl}/chat/getBase64FromMediaMessage/${encodeURIComponent(config.instance)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: config.apiKey },
+        body: JSON.stringify({ message: { key: webhookItem.key, message: webhookItem.message }, convertToMp4: false }),
+        signal: controller.signal,
+      }
+    );
+    if (!response.ok) {
+      throw new EvolutionApiError(response.status, `Evolution respondeu HTTP ${response.status} ao baixar mídia`);
+    }
+    const data: any = await response.json().catch(() => null);
+    const raw = String(data?.base64 || data?.data || '');
+    const base64 = raw.includes(',') && raw.startsWith('data:') ? raw.slice(raw.indexOf(',') + 1) : raw;
+    if (!base64) throw new EvolutionApiError(502, 'Evolution não devolveu o conteúdo da mídia');
+    return {
+      base64,
+      mimeType: String(data?.mimetype || data?.mimeType || '').split(';')[0].trim().toLowerCase(),
+      fileName: typeof data?.fileName === 'string' ? data.fileName : null,
+    };
+  } catch (error: any) {
+    if (error instanceof EvolutionApiError) throw error;
+    if (error?.name === 'AbortError') throw new EvolutionApiError(504, 'Tempo esgotado ao baixar mídia');
+    throw new EvolutionApiError(502, 'Falha de rede ao baixar mídia');
+  } finally {
+    clearTimeout(timer);
+  }
+}
