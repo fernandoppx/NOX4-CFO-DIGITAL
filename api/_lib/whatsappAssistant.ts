@@ -49,6 +49,8 @@ export const MEDIA_SOON_REPLY =
 export const UNKNOWN_REPLY = 'Não entendi. ' + HELP_REPLY;
 export const AI_DOWN_REPLY =
   'Não consegui entender a pergunta agora. Tente com outras palavras ou envie "ajuda" para ver o que eu respondo.';
+export const ORG_DISABLED_REPLY =
+  'O WhatsApp do NOX4 não está liberado para a empresa vinculada a este número. Fale com o suporte do NOX4.';
 export const BLOCKED_REPLY =
   'O acesso da sua empresa ao NOX4 está suspenso. Regularize pelo app para voltar a consultar por aqui.';
 export const NO_ACCESS_REPLY =
@@ -128,6 +130,9 @@ export async function handleTextMessage(
   if (!role) {
     await repo.revokeLink(link.id);
     return { reply: NO_ACCESS_REPLY, outcome: 'membership_lost' };
+  }
+  if (!(await repo.isOrgWhatsappEnabled(link.organizationId))) {
+    return { reply: ORG_DISABLED_REPLY, outcome: 'org_disabled' };
   }
   if (await repo.isAccessBlocked(link.organizationId, link.userId)) {
     return { reply: BLOCKED_REPLY, outcome: 'access_blocked' };

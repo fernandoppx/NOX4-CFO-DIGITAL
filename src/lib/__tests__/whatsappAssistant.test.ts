@@ -141,6 +141,10 @@ class FakeRepo implements WhatsappRepo {
   async getOrganizationName(org: string) {
     return org === ORG_A ? 'Empresa Alfa Fictícia' : 'Empresa Beta Fictícia';
   }
+  disabledOrgs = new Set<string>();
+  async isOrgWhatsappEnabled(org: string) {
+    return !this.disabledOrgs.has(org);
+  }
   async isAccessBlocked(org: string) {
     return this.blocked.has(org);
   }
@@ -496,12 +500,20 @@ describe('webhook com o assistente', () => {
     expect(sent[0].text).toContain(formatBRL(2000));
   });
 
-  it('número vinculado mas fora da lista do piloto é ignorado', async () => {
+  it('com WHATSAPP_REQUIRE_ALLOWLIST=true, número vinculado fora da lista é ignorado', async () => {
     const { repo, sent, deps } = setup();
     repo.link('5511988887777');
-    await handleWhatsappWebhook(req({ conversation: 'saldo' }, 'M2', '5511988887777'), deps);
+    await handleWhatsappWebhook(req({ conversation: 'saldo' }, 'M2', '5511988887777'), { ...deps, env: { ...ENV, WHATSAPP_REQUIRE_ALLOWLIST: 'true' } });
     expect(sent).toEqual([]);
     expect(repo.loadedOrgs).toEqual([]);
+  });
+
+  it('sem a exigência da lista, o vínculo libera o número', async () => {
+    const { repo, sent, deps } = setup();
+    repo.link('5511988887777');
+    await handleWhatsappWebhook(req({ conversation: 'saldo' }, 'M3', '5511988887777'), deps);
+    expect(sent[0].text).toContain('Saldo registrado');
+    expect(repo.loadedOrgs).toEqual([ORG_A]);
   });
 
   it('imagem/áudio/PDF: aviso de próxima etapa', async () => {
@@ -941,5 +953,75 @@ describe('ajustes do piloto: categoria pelo WhatsApp e regras', () => {
     );
     const failed = logs.find((l) => l.action === 'process_failed');
     expect(failed.detail).toBe('Falha no banco (ler_bank_accounts): 42501');
+  });
+});
+
+describe('liberação por empresa e números novos', () => {
+  const SECRET = 'segredo-de-teste-com-mais-de-24-caracteres';
+  const ENV = { EVOLUTION_API_URL: 'https://evo.test', EVOLUTION_API_KEY: 'k', EVOLUTION_INSTANCE: 'NOX4-CFO', WHATSAPP_WEBHOOK_SECRET: SECRET, WHATSAPP_ALLOWED_NUMBERS: '' };
+  const STRANGER = '5521977776666';
+  const call = (repo: FakeRepo, store: MemoryIdempotencyStore, text: any, id: string, from = STRANGER, env: any = ENV) => {
+    const sent: string[] = [];
+    const fetchImpl = (async (_u: any, init: any) => { sent.push(JSON.parse(init.body).text); return new Response('{}', { status: 201 }); }) as any;
+    const message = typeof text === 'string' ? { conversation: text } : text;
+    return handleWhatsappWebhook(
+      new Request('https://app.test/api/webhooks/whatsapp', {
+        method: 'POST',
+        headers: { [SECRET_HEADER]: SECRET },
+        body: JSON.stringify({ event: 'messages.upsert', instance: 'NOX4-CFO', data: { key: { remoteJid: `${from}@s.whatsapp.net`, fromMe: false, id }, message } }),
+      }),
+      { env, repo, store, fetchImpl, log: () => {}, now: () => NOW, ai: noAi }
+    ).then((res) => ({ res, sent }));
+  };
+
+  it('número novo (fora da lista) recebe a instrução só 1 vez por dia, sem IA e sem ler dados', async () => {
+    const repo = new FakeRepo();
+    const store = new MemoryIdempotencyStore();
+    const a = await call(repo, store, 'oi, quanto tenho de saldo?', 'S1');
+    expect(a.sent).toEqual([NOT_LINKED_REPLY]);
+    const b = await call(repo, store, 'alô?', 'S2');
+    expect(b.sent).toEqual([]);
+    expect(await b.res.json()).toMatchObject({ ignored: ['aviso_ja_enviado'] });
+    expect(repo.loadedOrgs).toEqual([]);
+  });
+
+  it('número novo consegue vincular com o código (mesmo depois do aviso do dia)', async () => {
+    const repo = new FakeRepo();
+    const store = new MemoryIdempotencyStore();
+    await call(repo, store, 'oi', 'S3');
+    repo.addCode('135790');
+    const r = await call(repo, store, 'vincular 135790', 'S4');
+    expect(r.sent[0]).toContain('Pronto! Este número foi vinculado');
+    const q = await call(repo, store, 'Qual meu saldo registrado?', 'S5');
+    expect(q.sent[0]).toContain('Saldo registrado');
+  });
+
+  it('empresa bloqueada pelo admin: número vinculado não consulta', async () => {
+    const repo = new FakeRepo();
+    repo.link(STRANGER);
+    repo.disabledOrgs.add(ORG_A);
+    const r = await call(repo, new MemoryIdempotencyStore(), 'saldo', 'S6');
+    expect(r.sent[0]).toMatch(/não está liberado/);
+    expect(repo.loadedOrgs).toEqual([]);
+  });
+
+  it('mídia de número sem vínculo não é baixada', async () => {
+    const repo = new FakeRepo();
+    const r = await call(repo, new MemoryIdempotencyStore(), { imageMessage: { mimetype: 'image/jpeg' } }, 'S7');
+    expect(r.sent).toEqual([MEDIA_SOON_REPLY]);
+  });
+
+  it('sem Supabase, a lista continua obrigatória (etapa 1)', async () => {
+    const store = new MemoryIdempotencyStore();
+    const sent: string[] = [];
+    await handleWhatsappWebhook(
+      new Request('https://app.test/api/webhooks/whatsapp', {
+        method: 'POST',
+        headers: { [SECRET_HEADER]: SECRET },
+        body: JSON.stringify({ event: 'messages.upsert', instance: 'NOX4-CFO', data: { key: { remoteJid: `${STRANGER}@s.whatsapp.net`, fromMe: false, id: 'S8' }, message: { conversation: 'Olá' } } }),
+      }),
+      { env: ENV, repo: null, store, fetchImpl: (async (_u: any, init: any) => { sent.push(init.body); return new Response('{}', { status: 201 }); }) as any, log: () => {} }
+    );
+    expect(sent).toEqual([]);
   });
 });
