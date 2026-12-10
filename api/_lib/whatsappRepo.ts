@@ -73,6 +73,7 @@ export interface WhatsappRepo {
   touchLink(linkId: string): Promise<void>;
   getMemberRole(organizationId: string, userId: string): Promise<string | null>;
   getOrganizationName(organizationId: string): Promise<string | null>;
+  isOrgWhatsappEnabled(organizationId: string): Promise<boolean>;
   isAccessBlocked(organizationId: string, userId: string): Promise<boolean>;
   loadContext(linkId: string, limit: number, sinceIso: string): Promise<ContextTurn[]>;
   appendContext(linkId: string, turns: ContextTurn[], purgeBeforeIso: string): Promise<void>;
@@ -177,6 +178,16 @@ export class SupabaseWhatsappRepo implements WhatsappRepo {
   async getOrganizationName(organizationId: string): Promise<string | null> {
     const { data } = await this.db.from('organizations').select('name').eq('id', organizationId).maybeSingle();
     return data?.name ? String(data.name) : null;
+  }
+
+  async isOrgWhatsappEnabled(organizationId: string): Promise<boolean> {
+    const { data, error } = await this.db
+      .from('organizations')
+      .select('whatsapp_habilitado')
+      .eq('id', organizationId)
+      .maybeSingle();
+    if (error) throw dbError('empresa_whatsapp', error);
+    return Boolean(data?.whatsapp_habilitado);
   }
 
   async isAccessBlocked(organizationId: string, userId: string): Promise<boolean> {

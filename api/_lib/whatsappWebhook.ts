@@ -13,8 +13,16 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { EvolutionConfig, EvolutionConfigError, getEvolutionConfig, getMediaBase64, sendTextMessage } from './evolution.js';
 import { IdempotencyStore, createIdempotencyStore } from './idempotency.js';
-import { numberVariants } from './phone.js';
-import { ERROR_REPLY, GREETING_REPLY, handleTextMessage, type AssistantDeps } from './whatsappAssistant.js';
+import { canonicalNumber, numberHash, numberVariants } from './phone.js';
+import { parseLinkCommand } from './whatsappIntent.js';
+import {
+  ERROR_REPLY,
+  GREETING_REPLY,
+  MEDIA_SOON_REPLY,
+  NOT_LINKED_REPLY,
+  handleTextMessage,
+  type AssistantDeps,
+} from './whatsappAssistant.js';
 import { createWhatsappRepo, type WhatsappRepo } from './whatsappRepo.js';
 import type { AiIntentDeps } from './whatsappIntent.js';
 
@@ -33,6 +41,7 @@ export type IgnoreReason =
   | 'numero_indisponivel'
   | 'numero_nao_autorizado'
   | 'duplicada'
+  | 'aviso_ja_enviado'
   | 'sem_comando';
 
 export interface WebhookDeps {
@@ -207,8 +216,12 @@ async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
 
   const number = senderNumber(key);
   if (!number) return { status: 'ignored', reason: 'numero_indisponivel' };
-  // Piloto: a lista de números autorizados continua valendo antes de qualquer coisa.
-  if (!numberVariants(number).some((v) => allowed.has(v))) {
+  // Liberação: com o Supabase configurado, o vínculo (código gerado no app) é a
+  // liberação do número e a lista fixa vira opcional (WHATSAPP_REQUIRE_ALLOWLIST=true
+  // volta a exigir). Sem o Supabase, só a lista vale (etapa 1).
+  const inAllowlist = numberVariants(number).some((v) => allowed.has(v));
+  const requireAllowlist = !repo || String(deps.env?.WHATSAPP_REQUIRE_ALLOWLIST ?? process.env.WHATSAPP_REQUIRE_ALLOWLIST ?? '').toLowerCase() === 'true';
+  if (requireAllowlist && !inAllowlist) {
     return { status: 'ignored', reason: 'numero_nao_autorizado' };
   }
 
@@ -230,6 +243,15 @@ async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
     if (!repo) {
       reply = GREETING_REPLY;
       outcome = 'saudacao';
+    } else if (!inAllowlist && !(await repo.findActiveLink(canonicalNumber(number))) && !parseLinkCommand(text)) {
+      // Número sem vínculo: responde a instrução no máximo 1 vez por dia, para não
+      // entrar em loop com respostas automáticas de outras contas.
+      const day = new Date().toISOString().slice(0, 10);
+      if (!(await store.claim(`aviso-nao-vinculado:${numberHash(number)}:${day}`))) {
+        return { status: 'ignored', reason: 'aviso_ja_enviado' };
+      }
+      reply = media ? MEDIA_SOON_REPLY : isGreeting(text) ? `${GREETING_REPLY}\n\n${NOT_LINKED_REPLY}` : NOT_LINKED_REPLY;
+      outcome = 'not_linked_notice';
     } else {
       const mediaInput = media
         ? {
