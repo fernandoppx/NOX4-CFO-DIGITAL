@@ -28,6 +28,7 @@ export type Intent =
   | { kind: 'link'; code: string }
   | { kind: 'entry_request'; source: 'rules' | 'ai' }
   | { kind: 'confirm' }
+  | { kind: 'choose_category'; n: number }
   | { kind: 'cancel' }
   | { kind: 'unknown'; source: 'rules' | 'ai' | 'ai_unavailable' };
 
@@ -63,6 +64,8 @@ export function matchRules(text: string): Intent | null {
   // Resposta a uma prévia de lançamento (só palavras exatas).
   if (/^(sim|s|confirmar|confirmo|confirma|confirmado|pode lancar|ok lancar)$/.test(t)) return { kind: 'confirm' };
   if (/^(nao|n|cancelar|cancela|cancelado|descartar)$/.test(t)) return { kind: 'cancel' };
+  // Escolha de categoria numa prévia ("3").
+  if (/^\d{1,2}$/.test(t)) return { kind: 'choose_category', n: Number(t) };
 
   // Pedido de lançamento: começa com o verbo e tem um número ("paguei 120 de luz").
   if (/^(paguei|pagamos|recebi|recebemos|gastei|comprei|vendi|lanca|lancar|lance|registra|registrar|registre|anota|anotar|anote)\b/.test(t) && /\d/.test(t)) {
@@ -78,7 +81,7 @@ export function matchRules(text: string): Intent | null {
   if (/\b(a|pra|para|por) receber\b|\bme devem\b|\breceber ainda\b/.test(t)) return q('a_receber');
   if (/\b(a|pra|para|por) pagar\b|\bcontas? (em aberto|pendentes?|vencidas?)\b|\btenho que pagar\b/.test(t)) return q('a_pagar');
   if (/\bsaldo\b|\bquanto tenho (em caixa|no caixa|no banco)\b/.test(t)) return q('saldo');
-  if (/\b(quanto )?(gastei|gastamos|paguei|pagamos)\b|\bgastos? (do|deste|desse|no) mes\b|\bdespesas? (do|deste|desse|no) mes\b/.test(t)) {
+  if (/\b(quanto )?(gastei|gastamos|paguei|pagamos)\b|\bgastos? (do|deste|desse|no|este|esse|neste|nesse) mes\b|\bdespesas? (do|deste|desse|no|este|esse|neste|nesse) mes\b|\bquanto de (despesas?|gastos?)\b/.test(t)) {
     return q('gastos_mes');
   }
   return null;

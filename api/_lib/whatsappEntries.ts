@@ -135,6 +135,44 @@ export function formatEntry(ctx: AuthenticatedOrgContext, e: AssistantProposedEn
   return lines.filter(Boolean).join('\n');
 }
 
+const isValidCategory = (ctx: AuthenticatedOrgContext, e: AssistantProposedEntry) => {
+  const list: Array<{ id: string }> = e.kind === 'expense' ? ctx.expenseCategories : ctx.revenueCategories;
+  return Boolean(e.category_id) && list.some((c) => c.id === e.category_id);
+};
+
+/** Categorias ativas do tipo, em ordem alfabética (é a ordem numerada mostrada ao usuário). */
+function categoryOptions(ctx: AuthenticatedOrgContext, kind: 'expense' | 'revenue'): Array<{ id: string; name: string }> {
+  const list: Array<{ id: string; name: string; active?: boolean }> = kind === 'expense' ? ctx.expenseCategories : ctx.revenueCategories;
+  return list
+    .filter((c) => c.active !== false)
+    .slice()
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+    .slice(0, 30);
+}
+
+/** Próximo tipo (despesa/receita) com item sem categoria, e as opções para ele. */
+function nextCategoryQuestion(ctx: AuthenticatedOrgContext, entries: AssistantProposedEntry[]) {
+  const missing = entries.find((e) => !isValidCategory(ctx, e));
+  if (!missing) return null;
+  const options = categoryOptions(ctx, missing.kind);
+  if (!options.length) return null;
+  const count = entries.filter((e) => e.kind === missing.kind && !isValidCategory(ctx, e)).length;
+  const what = missing.kind === 'expense' ? (count > 1 ? 'das despesas' : 'da despesa') : count > 1 ? 'das receitas' : 'da receita';
+  const text =
+    `Falta a categoria ${what}. Responda só com o número:\n` + options.map((o, i) => `${i + 1}. ${o.name}`).join('\n');
+  return { opcoes: { kind: missing.kind, ids: options.map((o) => o.id) }, text };
+}
+
+function previewText(ctx: AuthenticatedOrgContext, entries: AssistantProposedEntry[], footer: string): string {
+  const body = entries.length === 1 ? formatEntry(ctx, entries[0]) : entries.map((e, i) => formatEntry(ctx, e, i)).join('\n\n');
+  return [entries.length === 1 ? 'Confira o lançamento:' : `Confira os ${entries.length} lançamentos:`, body, footer]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+const confirmPrompt = (n: number) =>
+  `Responda *SIM* para lançar${n > 1 ? ' todos' : ''} ou *NÃO* para cancelar. A prévia vale por 30 minutos.`;
+
 async function buildPending(
   deps: EntryDeps,
   link: LinkRecord,
@@ -164,21 +202,24 @@ async function buildPending(
     return { reply: dupTxt || 'Não encontrei um valor para lançar. Confira e envie de novo.', outcome: duplicates.length ? 'entry_duplicate' : 'entry_empty' };
   }
 
-  const missingCategory = valid.some((e) => !e.category_id);
+  const question = nextCategoryQuestion(ctx, valid);
   const previousAttachments = await repo.cancelOpenPending(link.id);
   for (const p of previousAttachments) await repo.deleteAttachment(p);
-  await repo.createPending({ vinculoId: link.id, organizationId: link.organizationId, userId: link.userId, origem, entradas: valid, anexoPath });
+  await repo.createPending({
+    vinculoId: link.id,
+    organizationId: link.organizationId,
+    userId: link.userId,
+    origem,
+    entradas: valid,
+    anexoPath,
+    opcoesCategoria: question ? question.opcoes : null,
+  });
 
-  const body = valid.length === 1 ? formatEntry(ctx, valid[0]) : valid.map((e, i) => formatEntry(ctx, e, i)).join('\n\n');
-  const parts = [
-    valid.length === 1 ? 'Confira o lançamento:' : `Confira os ${valid.length} lançamentos:`,
-    body,
-    dupTxt,
-    missingCategory
-      ? 'Não consegui definir a categoria de tudo. Responda *NÃO* e lance pelo app, ou cadastre uma regra no Plano de Contas.'
-      : `Responda *SIM* para lançar${valid.length > 1 ? ' todos' : ''} ou *NÃO* para cancelar. A prévia vale por 30 minutos.`,
-  ];
-  return { reply: parts.filter(Boolean).join('\n\n'), outcome: `entry_preview:${origem}:${valid.length}` };
+  const footer = [dupTxt, question ? question.text : confirmPrompt(valid.length)].filter(Boolean).join('\n\n');
+  return {
+    reply: previewText(ctx, valid, footer),
+    outcome: `entry_preview:${origem}:${valid.length}${question ? ':categoria' : ''}`,
+  };
 }
 
 function base64Bytes(b64: string): number {
@@ -374,6 +415,9 @@ export async function confirmPending(link: LinkRecord, role: LinkedRole, deps: E
     if (pending.anexoPath) await repo.deleteAttachment(pending.anexoPath);
     return { reply: VIEWER_ENTRY_REPLY, outcome: 'confirm_viewer' };
   }
+  if (pending.opcoesCategoria) {
+    return { reply: 'Antes de lançar, escolha a categoria: responda só com o número da lista.', outcome: 'confirm_needs_category' };
+  }
   if (!(await repo.claimPending(pending.id))) return { reply: ALREADY_HANDLED_REPLY, outcome: 'confirm_race' };
 
   const saved: Array<{ kind: 'expense' | 'revenue'; id: string }> = [];
@@ -425,4 +469,41 @@ export async function cancelPending(link: LinkRecord, deps: EntryDeps): Promise<
   await repo.finishPending(pending.id, pending.expired ? 'expirado' : 'cancelado');
   if (pending.anexoPath) await repo.deleteAttachment(pending.anexoPath);
   return { reply: CANCELLED_REPLY, outcome: 'cancel_ok' };
+}
+
+/** Resposta com número: escolhe a categoria que faltava na prévia aberta. */
+export async function chooseCategory(n: number, link: LinkRecord, role: LinkedRole, deps: EntryDeps): Promise<EntryResult> {
+  const repo = deps.repo;
+  const pending = await repo.getOpenPending(link.id);
+  if (!pending || !pending.opcoesCategoria) {
+    return { reply: 'Não há categoria para escolher agora. Envie "ajuda" para ver o que eu faço.', outcome: 'category_none' };
+  }
+  if (pending.expired) {
+    await repo.finishPending(pending.id, 'expirado');
+    if (pending.anexoPath) await repo.deleteAttachment(pending.anexoPath);
+    return { reply: EXPIRED_REPLY, outcome: 'category_expired' };
+  }
+  if (role !== 'owner' && role !== 'finance') return { reply: VIEWER_ENTRY_REPLY, outcome: 'category_viewer' };
+
+  const { kind, ids } = pending.opcoesCategoria;
+  if (!Number.isInteger(n) || n < 1 || n > ids.length) {
+    return { reply: `Número inválido. Responda com um número de 1 a ${ids.length}.`, outcome: 'category_invalid' };
+  }
+  const ctx = await repo.loadAssistantContext(link.organizationId, link.userId, role);
+  const chosenId = ids[n - 1];
+  // A categoria precisa continuar existindo e ser do tipo certo nesta empresa.
+  const chosen = categoryOptions(ctx, kind).find((c) => c.id === chosenId)
+    || (kind === 'expense' ? ctx.expenseCategories : ctx.revenueCategories).find((c: any) => c.id === chosenId && c.active !== false);
+  if (!chosen) {
+    return { reply: 'Essa categoria não está mais disponível. Responda NÃO e envie de novo.', outcome: 'category_gone' };
+  }
+  const entradas = pending.entradas.map((e) =>
+    e.kind === kind && !isValidCategory(ctx, e) ? { ...e, category_id: chosenId, category_name: chosen.name } : e
+  ) as AssistantProposedEntry[];
+  const question = nextCategoryQuestion(ctx, entradas);
+  await repo.updatePending(pending.id, entradas, question ? question.opcoes : null);
+  return {
+    reply: previewText(ctx, entradas, question ? question.text : confirmPrompt(entradas.length)),
+    outcome: question ? 'category_next' : 'category_set',
+  };
 }

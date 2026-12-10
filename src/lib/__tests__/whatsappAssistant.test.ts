@@ -197,7 +197,12 @@ class FakeRepo implements WhatsappRepo {
     p.status = 'processando';
     return true;
   }
-  async finishPending(id: string, status: any, lancamentos?: any) {
+  async updatePending(id: string, entradas: any[], opcoes: any) {
+    const p = this.pendings.find((x) => x.id === id)!;
+    p.entradas = entradas;
+    p.opcoesCategoria = opcoes;
+  }
+    async finishPending(id: string, status: any, lancamentos?: any) {
     const p = this.pendings.find((x) => x.id === id)!;
     p.status = status;
     p.lancamentos = lancamentos;
@@ -231,8 +236,12 @@ class FakeRepo implements WhatsappRepo {
 
 const CAT_EXP = '44444444-4444-4444-8444-444444444444';
 const CAT_REV = '55555555-5555-4555-8555-555555555555';
+const CAT_EXP2 = '66666666-6666-4666-8666-666666666666';
 const CTX = {
-  expenseCategories: [{ id: CAT_EXP, company_id: ORG_A, name: 'Energia', group: 'administrative', type: 'fixed', active: true }],
+  expenseCategories: [
+    { id: CAT_EXP, company_id: ORG_A, name: 'Energia', group: 'administrative', type: 'fixed', active: true },
+    { id: CAT_EXP2, company_id: ORG_A, name: 'Aluguel', group: 'administrative', type: 'fixed', active: true },
+  ],
   revenueCategories: [{ id: CAT_REV, company_id: ORG_A, name: 'Serviços', type: 'services', active: true }],
   costCenters: [],
   clients: [],
@@ -873,5 +882,64 @@ describe('2B: webhook com mídia', () => {
     expect(calls[0]).toBe('https://evo.test/chat/getBase64FromMediaMessage/NOX4-CFO');
     expect(sent[0]).toContain('Confira o lançamento');
     expect((base.entries.interpretReceipt as any).mock.calls[0][0].caption).toBe('luz de dezembro');
+  });
+});
+
+describe('ajustes do piloto: categoria pelo WhatsApp e regras', () => {
+  it('sem categoria: lista numerada em ordem alfabética; SIM pede a categoria; número define e libera o SIM', async () => {
+    const { repo, deps, interpretReceipt } = entrySetup();
+    interpretReceipt.mockResolvedValueOnce({ reply: 'ok', needsClarification: false, entries: [proposed({ category_id: undefined })] } as any);
+    const r = await handleTextMessage('', PHONE, deps, IMG);
+    expect(r.outcome).toBe('entry_preview:comprovante:1:categoria');
+    expect(r.reply).toContain('Falta a categoria da despesa');
+    expect(r.reply).toContain('1. Aluguel\n2. Energia');
+    expect(r.reply).not.toContain('Responda *SIM*');
+
+    const early = await handleTextMessage('sim', PHONE, deps);
+    expect(early.outcome).toBe('confirm_needs_category');
+    expect(repo.inserted).toHaveLength(0);
+
+    expect((await handleTextMessage('9', PHONE, deps)).outcome).toBe('category_invalid');
+    const chosen = await handleTextMessage('2', PHONE, deps);
+    expect(chosen.outcome).toBe('category_set');
+    expect(chosen.reply).toContain('Categoria: Energia');
+    expect(chosen.reply).toContain('Responda *SIM*');
+
+    const ok = await handleTextMessage('sim', PHONE, deps);
+    expect(ok.outcome).toBe('confirm_saved:1');
+    expect(repo.inserted[0].row.category_id).toBe(CAT_EXP);
+  });
+
+  it('número sem prévia aberta não faz nada', async () => {
+    const { repo, deps } = entrySetup();
+    expect((await handleTextMessage('3', PHONE, deps)).outcome).toBe('category_none');
+    expect(repo.inserted).toHaveLength(0);
+  });
+
+  it('"Quanto de despesa esse mês?" vira consulta sem IA', () => {
+    expect(matchRules('Quanto de despesa esse mês?')).toMatchObject({ kind: 'query', tool: 'gastos_mes', period: 'mes_atual' });
+    expect(matchRules('gastos deste mês')).toMatchObject({ tool: 'gastos_mes' });
+  });
+
+  it('erro de banco: log traz a operação e o código, sem dados', async () => {
+    const logs: any[] = [];
+    const repo = new FakeRepo();
+    repo.link();
+    const { RepoError } = await import('../../../api/_lib/whatsappRepo');
+    repo.loadFinancialData = async () => { throw new RepoError('ler_bank_accounts', '42501'); };
+    const SECRET = 'segredo-de-teste-com-mais-de-24-caracteres';
+    await handleWhatsappWebhook(
+      new Request('https://app.test/api/webhooks/whatsapp', {
+        method: 'POST',
+        headers: { [SECRET_HEADER]: SECRET },
+        body: JSON.stringify({ event: 'messages.upsert', instance: 'NOX4-CFO', data: { key: { remoteJid: `${PHONE}@s.whatsapp.net`, fromMe: false, id: 'R1' }, message: { conversation: 'saldo' } } }),
+      }),
+      {
+        env: { EVOLUTION_API_URL: 'https://evo.test', EVOLUTION_API_KEY: 'k', EVOLUTION_INSTANCE: 'NOX4-CFO', WHATSAPP_WEBHOOK_SECRET: SECRET, WHATSAPP_ALLOWED_NUMBERS: PHONE },
+        repo, store: new MemoryIdempotencyStore(), fetchImpl: (async () => new Response('{}', { status: 201 })) as any, log: (e: any) => logs.push(e), now: () => NOW, ai: noAi,
+      }
+    );
+    const failed = logs.find((l) => l.action === 'process_failed');
+    expect(failed.detail).toBe('Falha no banco (ler_bank_accounts): 42501');
   });
 });
