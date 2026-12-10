@@ -186,7 +186,7 @@ interface ProcessCtx {
 
 /** Resultados que já mudaram algo no banco: não repetimos se o envio falhar. */
 const SIDE_EFFECT_OUTCOMES = new Set(['linked', 'unlinked', 'membership_lost']);
-const SIDE_EFFECT_PREFIXES = ['entry_preview', 'confirm_', 'cancel_', 'entry_unreadable'];
+const SIDE_EFFECT_PREFIXES = ['entry_preview', 'confirm_', 'cancel_', 'entry_unreadable', 'category_'];
 const hasSideEffect = (outcome: string) =>
   SIDE_EFFECT_OUTCOMES.has(outcome) || SIDE_EFFECT_PREFIXES.some((p) => outcome.startsWith(p));
 
@@ -245,7 +245,14 @@ async function processMessage(item: any, ctx: ProcessCtx): Promise<Outcome> {
     }
   } catch (error: any) {
     // Falha ao ler o banco ou interpretar: avisa o usuário sem detalhes.
-    log({ level: 'error', action: 'process_failed', ref, error: String(error?.name || 'erro') });
+    // RepoError traz só a operação e o código do banco (sem dados); outros erros, só o nome.
+    log({
+      level: 'error',
+      action: 'process_failed',
+      ref,
+      error: String(error?.name || 'erro'),
+      ...(error?.name === 'RepoError' ? { detail: String(error.message).slice(0, 120) } : {}),
+    });
     reply = ERROR_REPLY;
     outcome = 'error';
   }

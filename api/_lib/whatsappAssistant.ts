@@ -10,6 +10,7 @@ import { canonicalNumber, numberHash } from './phone.js';
 import type { WhatsappRepo } from './whatsappRepo.js';
 import {
   cancelPending,
+  chooseCategory,
   confirmPending,
   proposeFromMedia,
   proposeFromText,
@@ -192,6 +193,9 @@ export async function handleTextMessage(
     case 'cancel':
       result = await cancelPending(link, entryDeps);
       break;
+    case 'choose_category':
+      result = await chooseCategory(intent.n, link, role, entryDeps);
+      break;
     case 'query': {
       const data = await repo.loadFinancialData(link.organizationId);
       const q = runQuery(intent.tool, data, { todayIso: todayInSaoPaulo(now), period: intent.period });
@@ -209,7 +213,7 @@ export async function handleTextMessage(
   const assistantMemo =
     intent.kind === 'query'
       ? `[respondido: ${QUERY_LABELS[intent.tool]}${intent.period === 'mes_anterior' ? ' do mês anterior' : ''}]`
-      : intent.kind === 'entry_request'
+      : intent.kind === 'entry_request' || intent.kind === 'choose_category'
         ? '[respondido: prévia de lançamento]'
         : `[respondido: ${intent.kind}]`;
   await repo.appendContext(

@@ -60,6 +60,8 @@ export interface PendingEntry {
   entradas: AssistantProposedEntry[];
   anexoPath: string | null;
   expiresAt: string;
+  /** Categorias oferecidas (em ordem) quando falta categoria na prévia. */
+  opcoesCategoria?: { kind: 'expense' | 'revenue'; ids: string[] } | null;
 }
 
 export interface WhatsappRepo {
@@ -85,6 +87,7 @@ export interface WhatsappRepo {
   getOpenPending(vinculoId: string): Promise<(PendingEntry & { expired: boolean }) | null>;
   /** Trava a pendência para gravar (só uma confirmação vence). */
   claimPending(id: string): Promise<boolean>;
+  updatePending(id: string, entradas: AssistantProposedEntry[], opcoesCategoria: PendingEntry['opcoesCategoria']): Promise<void>;
   finishPending(id: string, status: 'confirmado' | 'cancelado' | 'expirado' | 'falhou', lancamentos?: unknown): Promise<void>;
   findExistingByHash(organizationId: string, kind: 'expense' | 'revenue', hash: string): Promise<{ id: string } | null>;
   insertExpense(row: Record<string, unknown>): Promise<string>;
@@ -298,6 +301,7 @@ export class SupabaseWhatsappRepo implements WhatsappRepo {
         origem: p.origem,
         entradas: p.entradas,
         anexo_path: p.anexoPath,
+        opcoes_categoria: p.opcoesCategoria ?? null,
       })
       .select('*')
       .single();
@@ -330,6 +334,15 @@ export class SupabaseWhatsappRepo implements WhatsappRepo {
       .select('id');
     if (error) throw dbError('travar_pendente', error);
     return Array.isArray(data) && data.length === 1;
+  }
+
+  async updatePending(id: string, entradas: AssistantProposedEntry[], opcoesCategoria: PendingEntry['opcoesCategoria']) {
+    const { error } = await this.db
+      .from('whatsapp_lancamentos_pendentes')
+      .update({ entradas, opcoes_categoria: opcoesCategoria ?? null })
+      .eq('id', id)
+      .eq('status', 'pendente');
+    if (error) throw dbError('atualizar_pendente', error);
   }
 
   async finishPending(id: string, status: 'confirmado' | 'cancelado' | 'expirado' | 'falhou', lancamentos?: unknown) {
@@ -398,6 +411,7 @@ const pendingFromRow = (r: any): PendingEntry => ({
   entradas: Array.isArray(r.entradas) ? r.entradas : [],
   anexoPath: r.anexo_path || null,
   expiresAt: r.expires_at,
+  opcoesCategoria: r.opcoes_categoria && Array.isArray(r.opcoes_categoria.ids) ? r.opcoes_categoria : null,
 });
 
 let cached: SupabaseWhatsappRepo | null = null;
