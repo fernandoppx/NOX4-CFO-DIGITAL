@@ -11,7 +11,7 @@ import {
   Product,
   RevenueCategory,
   StandardPaymentMethod,
-} from '../types';
+} from '../types/index.js';
 import {
   computeDeduplicationHash,
   expandInstallments,
@@ -20,8 +20,8 @@ import {
   matchClassificationRule,
   normalizePaymentMethod,
   MAX_ATTACHMENT_BYTES,
-} from '../lib/assistantUtils';
-import { normalizeTransactionStatus } from '../lib/financialEngine';
+} from '../lib/assistantUtils.js';
+import { normalizeTransactionStatus } from '../lib/financialEngine.js';
 
 const MODEL_NAME = 'gemini-4-hydrogen';
 const DEFAULT_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
