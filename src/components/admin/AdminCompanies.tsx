@@ -26,7 +26,8 @@ import {
 
 interface Props {
   selectedCompanyId: string;
-  onSelectCompany: (companyId: string) => void;
+  /** Ausente no site de administração separado (não há empresa "em uso"). */
+  onSelectCompany?: (companyId: string) => void;
   onOpenAppForCompany: (companyId: string) => void;
   onCreateCompany?: () => void;
 }
@@ -259,6 +260,7 @@ export const AdminCompanies: React.FC<Props> = ({ selectedCompanyId, onSelectCom
                     </td>
                     <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-1">
+                        {onSelectCompany && (
                         <button
                           type="button"
                           onClick={() => onSelectCompany(c.organization_id)}
@@ -267,6 +269,7 @@ export const AdminCompanies: React.FC<Props> = ({ selectedCompanyId, onSelectCom
                         >
                           {c.organization_id === selectedCompanyId ? 'Selecionada' : 'Selecionar'}
                         </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onOpenAppForCompany(c.organization_id)}
