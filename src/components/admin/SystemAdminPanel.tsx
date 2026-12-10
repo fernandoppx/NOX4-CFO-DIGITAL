@@ -19,6 +19,7 @@ import { supabase } from '../../lib/supabase';
 import { EditCompanyModal } from '../settings/EditCompanyModal';
 import { AiUsageAdminSection } from './AiUsageAdminSection';
 import { AdminRenewalsSection } from './AdminRenewalsSection';
+import { WhatsAppAdminSection } from './WhatsAppAdminSection';
 
 interface SystemAdminPanelProps {
   currentUser: User;
@@ -289,6 +290,9 @@ export const SystemAdminPanel: React.FC<SystemAdminPanelProps> = ({
 
       {/* Renovações do anual 12x que vencem em 30 dias */}
       <AdminRenewalsSection />
+
+      {/* WhatsApp: liberar/bloquear por empresa */}
+      <WhatsAppAdminSection />
 
       {/* All Platform Organizations Directory */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
