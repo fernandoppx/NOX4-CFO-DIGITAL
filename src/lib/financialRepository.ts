@@ -19,6 +19,7 @@ import {
 } from '../types';
 import { normalizeTransactionStatus } from './financialEngine';
 import { expensePayload, mapBankAccountRow, mapExpenseRow } from './financialRowMappers';
+import { fetchAllRows } from './supabasePaging';
 
 export { mapExpenseRow };
 
@@ -108,8 +109,12 @@ export async function loadCompanyFinancialData(companyId: string): Promise<Resul
     supabase.from('revenue_categories').select('*').eq('company_id', companyId).order('created_at'),
     supabase.from('expense_categories').select('*').eq('company_id', companyId).order('created_at'),
     supabase.from('cost_centers').select('*').eq('company_id', companyId).order('created_at'),
-    supabase.from('expenses').select('*').eq('company_id', companyId),
-    supabase.from('budgets').select('*').eq('company_id', companyId),
+    fetchAllRows<any>((from, to) =>
+      supabase.from('expenses').select('*').eq('company_id', companyId).order('id').range(from, to)
+    ),
+    fetchAllRows<any>((from, to) =>
+      supabase.from('budgets').select('*').eq('company_id', companyId).order('id').range(from, to)
+    ),
     supabase.from('bank_accounts').select('*').eq('company_id', companyId).order('created_at'),
   ]);
 

@@ -896,7 +896,8 @@ describe('Financial Engine - NOX4 CFO Calculations & Integrity Suite (20 Scenari
         },
       ];
 
-      const flow = calculateCashFlow(revenues, expenses, [], mockBankAccounts, 'monthly');
+      // Mês fixo: sem ele, a janela de 6 meses segue a data de hoje e agosto sai dela.
+      const flow = calculateCashFlow(revenues, expenses, [], mockBankAccounts, 'monthly', '2026-08');
       const august = flow.find((p) => p.period_key === '2026-08');
 
       expect(august).toBeDefined();
