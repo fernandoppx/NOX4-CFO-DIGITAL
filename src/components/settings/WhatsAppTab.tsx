@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Loader2, MessageCircle, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import {
   generateWhatsappLinkCode,
+  isWhatsappEnabledForCompany,
   listMyWhatsappLinks,
   unlinkWhatsapp,
   WhatsappLinkCode,
@@ -35,10 +36,13 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({ companyId, companyName
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
+  const [enabled, setEnabled] = useState<boolean | null>(null);
 
   const load = useCallback(async () => {
     if (!companyId || isPreviewMode) return;
     setLoading(true);
+    // null = não deu para conferir (ex.: migração pendente): mostra a tela normal.
+    setEnabled(await isWhatsappEnabledForCompany(companyId));
     const res = await listMyWhatsappLinks(companyId);
     setLinks(res.data);
     if (res.error) setError(res.error);
@@ -94,16 +98,23 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({ companyId, companyName
           <MessageCircle className="w-4 h-4" />
         </div>
         <div>
-          <h3 className="text-sm font-bold text-slate-800 font-heading">Assistente no WhatsApp (piloto)</h3>
+          <h3 className="text-sm font-bold text-slate-800 font-heading">Assistente no WhatsApp</h3>
           <p className="text-slate-500 mt-0.5">
             Vincule o seu número para consultar saldo, contas a pagar e a receber, gastos e lucro
-            {companyName ? ` de ${companyName}` : ' desta empresa'} pelo WhatsApp. Somente leitura: nada é lançado por lá
-            nesta fase. Durante o piloto, só números liberados pela equipe NOX4 recebem resposta.
+            {companyName ? ` de ${companyName}` : ' desta empresa'} pelo WhatsApp e, se o seu perfil for Proprietário ou
+            Financeiro, lançar despesas e receitas por comprovante ou mensagem — sempre com a sua confirmação. Cada pessoa
+            vincula o próprio número.
           </p>
         </div>
       </div>
 
-      <div className="border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50">
+      {enabled === false && (
+        <div className="border border-amber-200 bg-amber-50 text-amber-800 rounded-lg p-3">
+          O WhatsApp ainda não foi liberado para {companyName || 'esta empresa'}. Fale com o suporte do NOX4 para ativar.
+        </div>
+      )}
+
+      <div className={`border border-slate-200 rounded-lg p-4 space-y-3 bg-slate-50 ${enabled === false ? 'opacity-60' : ''}`}>
         <p className="font-semibold text-slate-700">Como vincular</p>
         <ol className="list-decimal list-inside space-y-1 text-slate-600">
           <li>Clique em “Gerar código”. O código vale 10 minutos e só pode ser usado uma vez.</li>
@@ -131,7 +142,7 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({ companyId, companyName
 
         <button
           onClick={handleGenerate}
-          disabled={busy || !companyId}
+          disabled={busy || !companyId || enabled === false}
           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
         >
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
