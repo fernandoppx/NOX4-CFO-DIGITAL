@@ -1,5 +1,10 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Sidebar, NavTab } from './components/layout/Sidebar';
+import { CommandPalette, type CommandItem } from './components/layout/CommandPalette';
+import {
+  LayoutDashboard, Sparkles, TrendingUp, TrendingDown, ArrowDownLeft, ArrowUpRight, Calculator, FileSpreadsheet,
+  PieChart, Users, Package, Layers, PiggyBank, UserCheck, UserPlus, Settings as SettingsIcon, CreditCard, Plus,
+} from 'lucide-react';
 import { MobileApp } from './components/mobile/MobileApp';
 import { useMobileLayout } from './lib/mobileUi';
 import { Header } from './components/layout/Header';
@@ -883,25 +888,38 @@ export default function App() {
   // Tab Titles map
   const tabTitles: Record<NavTab, string> = {
     // Títulos curtos, iguais ao menu lateral, para não serem cortados no topo
-    dashboard: 'Dashboard',
+    dashboard: 'Visão geral',
     assistant: 'Assistente',
     revenues: 'Receitas',
     expenses: 'Despesas',
-    expense_breakdown: 'Gastos por Categoria',
-    receivables: 'Contas a Receber',
-    payables: 'Contas a Pagar',
-    cashflow: 'Fluxo de Caixa',
-    dre: 'DRE Gerencial',
+    expense_breakdown: 'Gastos por categoria',
+    receivables: 'A receber',
+    payables: 'A pagar',
+    cashflow: 'Fluxo de caixa',
+    dre: 'DRE',
     clients: 'Clientes',
-    products: 'Produtos & Serviços',
-    cost_centers: 'Centros de Resultado',
+    products: 'Produtos e serviços',
+    cost_centers: 'Centros de resultado',
     budget: 'Orçamento',
-    partners: 'Sócios & Patrimônio',
+    partners: 'Sócios',
     team: 'Equipe',
     settings: 'Configurações',
-    billing: 'Plano e Cobrança',
+    billing: 'Plano e cobrança',
     admin_panel: 'System Admin',
   };
+
+  // Busca global (⌘K / Ctrl+K)
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // State Action Handlers
   const handleAddRevenue = async (
@@ -2649,8 +2667,33 @@ export default function App() {
     );
   }
 
+  const navIcons: Partial<Record<NavTab, any>> = {
+    dashboard: LayoutDashboard, assistant: Sparkles, revenues: TrendingUp, expenses: TrendingDown,
+    receivables: ArrowDownLeft, payables: ArrowUpRight, cashflow: Calculator, dre: FileSpreadsheet,
+    expense_breakdown: PieChart, clients: Users, products: Package, cost_centers: Layers, budget: PiggyBank,
+    partners: UserCheck, team: UserPlus, settings: SettingsIcon, billing: CreditCard,
+  };
+  const searchItems: CommandItem[] = [
+    { id: 'act-receita', group: 'Ações', label: 'Nova receita', icon: Plus, keywords: 'lançamento entrada venda', run: () => handleOpenNewTransactionModal('revenue') },
+    { id: 'act-despesa', group: 'Ações', label: 'Nova despesa', icon: Plus, keywords: 'lançamento saída gasto conta', run: () => handleOpenNewTransactionModal('expense') },
+    { id: 'act-assistente', group: 'Ações', label: 'Lançar pelo assistente', icon: Sparkles, keywords: 'comprovante foto extrato chat ia', run: () => setCurrentTab('assistant') },
+    { id: 'act-importar-clientes', group: 'Ações', label: 'Importar clientes de uma planilha', icon: Users, keywords: 'excel xlsx csv', run: () => setCurrentTab('clients') },
+    ...(Object.keys(tabTitles) as NavTab[])
+      .filter((t) => t !== 'admin_panel' && (t !== 'billing' || currentUserRole === 'owner'))
+      .map((t) => ({ id: `nav-${t}`, group: 'Ir para', label: tabTitles[t], icon: navIcons[t], run: () => setCurrentTab(t) })),
+    ...companyClients.map((c) => ({
+      id: `cli-${c.id}`,
+      group: 'Clientes',
+      label: c.name,
+      hint: c.document || c.email || undefined,
+      icon: Users,
+      keywords: `${c.document || ''} ${c.email || ''}`,
+      run: () => setCurrentTab('clients'),
+    })),
+  ];
+
   return (
-    <div className="flex h-screen bg-[#F1F5F9] text-slate-900 overflow-hidden font-sans antialiased">
+    <div className="flex h-screen bg-[var(--nox-canvas)] text-slate-900 overflow-hidden font-sans antialiased">
       {/* Sidebar Navigation */}
       <Sidebar
         currentTab={currentTab}
@@ -2667,6 +2710,7 @@ export default function App() {
         onLogout={handleLogout}
         isMobileOpen={isMobileNavOpen}
         onCloseMobile={() => setIsMobileNavOpen(false)}
+        onOpenSearch={() => setIsSearchOpen(true)}
       />
 
       {/* Main Content Area */}
@@ -2693,7 +2737,7 @@ export default function App() {
         />
 
         {/* View Router */}
-        <main className="flex-1 overflow-y-auto p-3 sm:p-6 bg-[#F1F5F9]">
+        <main className="flex-1 overflow-y-auto px-3 py-4 sm:px-8 sm:py-6">
           <AccessNoticeBanner status={accessStatus} canRenew={canRenewPlan} onRenew={() => setIsRenewalOpen(true)} />
           {dataNotice && (
             <div className="mb-4 flex items-start justify-between gap-3 p-3 bg-blue-50 border border-blue-200 text-blue-800 rounded-xl text-xs" role="status">
@@ -2710,12 +2754,15 @@ export default function App() {
             </div>
           )}
 
-          {viewRouter}
+          <div key={currentTab} className="nox-enter mx-auto max-w-[1400px]">
+            {viewRouter}
+          </div>
         </main>
       </div>
 
       {sharedModals}
       {renewalModal}
+      <CommandPalette open={isSearchOpen} onClose={() => setIsSearchOpen(false)} items={searchItems} />
 
       {/* Assistente de Lançamentos: botão flutuante "Lançar pelo chat" em todas as telas */}
       {selectedCompanyId && currentUser && (
