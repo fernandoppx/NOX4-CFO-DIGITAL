@@ -17,7 +17,7 @@ interface ExpenseBreakdownViewProps {
 type DateBase = 'competence' | 'payment';
 type StatusFilter = 'ALL' | 'paid' | 'open' | 'overdue';
 
-const BAR_COLORS = ['#2563EB', '#0EA5E9', '#14B8A6', '#8B5CF6', '#F59E0B', '#EC4899', '#64748B', '#22C55E'];
+const BAR_COLORS = ['#3B4F9E', '#78746B', '#52A27A', '#6E83C9', '#C99843', '#A39F96', '#78746B', '#33855C'];
 
 const monthOf = (d?: string | null) => (d ? String(d).slice(0, 7) : '');
 const addMonths = (ym: string, n: number) => {
@@ -345,7 +345,7 @@ export const ExpenseBreakdownView: React.FC<ExpenseBreakdownViewProps> = ({
               <ResponsiveContainer>
                 <BarChart data={chartData} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
                   <XAxis type="number" hide />
-                  <YAxis type="category" dataKey="name" width={240} tick={{ fontSize: 11, fill: '#475569' }} />
+                  <YAxis type="category" dataKey="name" width={240} tick={{ fontSize: 11, fill: '#5A564F' }} />
                   <Tooltip formatter={(v: any) => formatCurrency(Number(v))} />
                   <Bar dataKey="total" radius={[0, 6, 6, 0]}>
                     {chartData.map((_, i) => <Cell key={i} fill={BAR_COLORS[i % BAR_COLORS.length]} />)}
