@@ -60,9 +60,9 @@ export const AssistantDrawer: React.FC<AssistantDrawerProps> = ({
           id="floating-assistant-trigger"
           type="button"
           onClick={() => setIsOpen(true)}
-          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold font-heading shadow-lg hover:shadow-xl transition-all cursor-pointer"
+          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 h-10 pl-3.5 pr-4 rounded-full bg-white border border-slate-200 text-slate-800 text-[13px] font-medium shadow-lg hover:border-slate-300 cursor-pointer"
         >
-          <Sparkles className="w-4 h-4" />
+          <Sparkles className="w-4 h-4 text-blue-600" />
           <span>Lançar pelo chat</span>
         </button>
       )}
