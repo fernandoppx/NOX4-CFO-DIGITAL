@@ -16,7 +16,6 @@ import { BudgetView } from './components/management/BudgetView';
 import { PartnersView } from './components/management/PartnersView';
 import { SettingsView } from './components/settings/SettingsView';
 import { PlanAndBillingView } from './components/settings/PlanAndBillingView';
-import { SystemAdminPanel } from './components/admin/SystemAdminPanel';
 import { NewTransactionModal } from './components/modals/NewTransactionModal';
 import { EditTransactionModal } from './components/modals/EditTransactionModal';
 import { LoginView } from './components/auth/LoginView';
@@ -2212,19 +2211,6 @@ export default function App() {
   // Telas do sistema (usadas no layout de computador e abertas pelo menu "Mais" no celular)
   const viewRouter = (
     <>
-          {currentTab === 'admin_panel' && isSysAdmin && (
-            <SystemAdminPanel
-              currentUser={currentUser}
-              allCompanies={userOrganizations}
-              selectedCompanyId={selectedCompanyId}
-              onSelectCompany={(id) => setSelectedCompanyId(id)}
-              onOpenAppForCompany={(id) => {
-                setSelectedCompanyId(id);
-                setCurrentTab('dashboard');
-              }}
-              onAddCompany={handleAddCompany}
-            />
-          )}
 
           {currentTab === 'dashboard' && (
             <ExecutiveDashboard
