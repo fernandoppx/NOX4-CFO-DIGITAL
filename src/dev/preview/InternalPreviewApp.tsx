@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { Sidebar, NavTab } from '../../components/layout/Sidebar';
 import { Header } from '../../components/layout/Header';
+import { CommandPalette } from '../../components/layout/CommandPalette';
 import { ExecutiveDashboard } from '../../components/dashboard/ExecutiveDashboard';
 import { DREView } from '../../components/dre/DREView';
 import { CashFlowView } from '../../components/cashflow/CashFlowView';
@@ -65,6 +66,7 @@ interface InternalPreviewAppProps {
 
 export const InternalPreviewApp: React.FC<InternalPreviewAppProps> = ({ onExitPreview }) => {
   // Navegação do Preview
+  const [searchOpen, setSearchOpen] = useState(false);
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard');
   const [selectedMonth, setSelectedMonth] = useState<string>(PREVIEW_CURRENT_MONTH);
   const [cashFlowViewMode, setCashFlowViewMode] = useState<'daily' | 'monthly'>('daily');
@@ -216,6 +218,11 @@ export const InternalPreviewApp: React.FC<InternalPreviewAppProps> = ({ onExitPr
     activeUsersCount: 5, // Usuários ativos: 5 (3 incluídos + 2 adicionais)
   };
 
+  const searchItems = [
+    ...(Object.keys(tabTitles) as NavTab[]).map((t) => ({ id: t, group: 'Ir para', label: tabTitles[t] || t, run: () => setCurrentTab(t) })),
+    ...clients.map((c) => ({ id: c.id, group: 'Clientes', label: c.name, hint: c.document, run: () => setCurrentTab('clients' as NavTab) })),
+  ];
+
   return (
     <div className="flex flex-col h-screen w-screen bg-[#F1F5F9] text-slate-900 overflow-hidden font-sans antialiased">
       {/* 1. BANNER DE SEGURANÇA PERMANENTE NO TOPO (Req. 7) */}
@@ -291,6 +298,7 @@ export const InternalPreviewApp: React.FC<InternalPreviewAppProps> = ({ onExitPr
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Sidebar Real com dados de preview */}
         <Sidebar
+          onOpenSearch={() => setSearchOpen(true)}
           currentTab={currentTab}
           onSelectTab={(tab) => setCurrentTab(tab)}
           currentUser={PREVIEW_USER}
@@ -602,6 +610,7 @@ export const InternalPreviewApp: React.FC<InternalPreviewAppProps> = ({ onExitPr
           notifyInterception('Editar empresa');
         }}
       />
+      <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} items={searchItems} />
     </div>
   );
 };
