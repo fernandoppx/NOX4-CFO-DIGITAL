@@ -336,6 +336,35 @@ export async function updateClient(client: Client, companyId: string): Promise<R
   return { data: data as Client, error: null };
 }
 
+/**
+ * Importação em lote (planilha). Grava em blocos de 500; cada bloco é tudo-ou-nada.
+ * Devolve quantos foram gravados e, se um bloco falhar, o erro (os blocos anteriores ficam gravados).
+ */
+export async function insertClients(
+  clients: Array<Omit<Client, 'id' | 'created_at' | 'company_id'>>,
+  companyId: string
+): Promise<{ inserted: Client[]; error: string | null }> {
+  const inserted: Client[] = [];
+  for (let i = 0; i < clients.length; i += 500) {
+    const chunk = clients.slice(i, i + 500).map((c) => ({
+      company_id: companyId,
+      name: c.name,
+      document: emptyToNull(c.document),
+      email: emptyToNull(c.email),
+      phone: emptyToNull(c.phone),
+      status: c.status || 'active',
+      segment: emptyToNull(c.segment),
+      contract_start_date: emptyToNull(c.contract_start_date),
+      contract_value: c.contract_value ?? 0,
+      mrr: c.mrr ?? 0,
+    }));
+    const { data, error } = await supabase.from('clients').insert(chunk).select();
+    if (error) return { inserted, error: errMsg(error) };
+    inserted.push(...((data || []) as Client[]));
+  }
+  return { inserted, error: null };
+}
+
 export async function deleteClient(id: string, companyId: string): Promise<Result<true>> {
   const { error } = await supabase.from('clients').delete().eq('id', id).eq('company_id', companyId);
   return error ? { data: null, error: errMsg(error) } : { data: true, error: null };
