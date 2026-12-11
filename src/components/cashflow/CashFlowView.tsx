@@ -343,15 +343,15 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
           ) : (
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-              <XAxis dataKey="label" stroke="#64748b" fontSize={11} interval={viewMode === 'monthly' ? 0 : 'preserveStartEnd'} />
-              <YAxis stroke="#64748b" fontSize={11} width={78} tickFormatter={(v) => formatAxisCurrency(Number(v))} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#E8E6E1" />
+              <XAxis dataKey="label" stroke="#78746B" fontSize={11} interval={viewMode === 'monthly' ? 0 : 'preserveStartEnd'} />
+              <YAxis stroke="#78746B" fontSize={11} width={78} tickFormatter={(v) => formatAxisCurrency(Number(v))} />
               <Tooltip
-                contentStyle={{ backgroundColor: '#ffffff', borderColor: '#e2e8f0', color: '#0f172a', borderRadius: '8px', fontSize: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                contentStyle={{ backgroundColor: '#ffffff', borderColor: '#E8E6E1', color: '#1C1B19', borderRadius: '8px', fontSize: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
                 formatter={(value: any) => [formatCurrency(Number(value)), '']}
               />
-              <Bar dataKey="entradas" fill="#10b981" radius={[4, 4, 0, 0]} name="Entradas" />
-              <Bar dataKey="saidas" fill="#f43f5e" radius={[4, 4, 0, 0]} name="Saídas" />
+              <Bar dataKey="entradas" fill="#33855C" radius={[4, 4, 0, 0]} name="Entradas" />
+              <Bar dataKey="saidas" fill="#B64E43" radius={[4, 4, 0, 0]} name="Saídas" />
             </BarChart>
           </ResponsiveContainer>
           )}
