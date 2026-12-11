@@ -63,6 +63,7 @@ import {
   updateCostCenter as updateCostCenterInDb,
   deleteCostCenter as deleteCostCenterInDb,
   updateClient as updateClientInDb,
+  insertClients as insertClientsInDb,
   deleteClient as deleteClientInDb,
   upsertBudget,
   insertBankAccount,
@@ -1228,6 +1229,22 @@ export default function App() {
   }));
 };
 
+  const handleImportClients = async (list: Array<Omit<Client, 'id' | 'created_at' | 'company_id'>>): Promise<number> => {
+    if (!selectedCompanyId) throw new Error('Selecione uma empresa antes de importar.');
+    const res = await insertClientsInDb(list, selectedCompanyId);
+    if (res.inserted.length) {
+      setDb((prev) => ({ ...prev, clients: [...prev.clients, ...res.inserted] }));
+    }
+    if (res.error) {
+      throw new Error(
+        res.inserted.length
+          ? `${res.inserted.length} cliente(s) foram gravados, mas o restante falhou: ${res.error}. Importe a planilha de novo: os já gravados serão pulados.`
+          : `Nenhum cliente foi gravado: ${res.error}`
+      );
+    }
+    return res.inserted.length;
+  };
+
   const handleUpdateClient = async (updatedClient: Client) => {
     if (!selectedCompanyId) return;
     const res = await updateClientInDb(updatedClient, selectedCompanyId);
@@ -2366,6 +2383,7 @@ export default function App() {
               onAddClient={handleAddClient}
               onUpdateClient={handleUpdateClient}
               onDeleteClient={handleDeleteClient}
+              onImportClients={handleImportClients}
             />
           )}
 
