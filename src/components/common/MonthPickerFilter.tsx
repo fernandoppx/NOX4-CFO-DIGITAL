@@ -96,24 +96,21 @@ export const MonthPickerFilter: React.FC<MonthPickerFilterProps> = ({
     onSelectMonth(todayMonth);
   };
 
-  if (variant === 'minimal') {
-    return (
-      <div className={`inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl p-1 shadow-2xs ${className}`}>
+  // Um controle só (Hick): anterior, mês, ano, próximo. "Hoje" aparece quando faz sentido.
+  const h = size === 'sm' ? 'h-8' : 'h-8';
+  const sel = 'appearance-none bg-transparent outline-none cursor-pointer text-[13px] font-medium text-slate-800 hover:text-slate-950 px-1';
+  return (
+    <div className={`inline-flex items-center gap-1 ${className}`}>
+      <div className={`inline-flex items-center ${h} bg-white border border-slate-200 rounded-md`}>
         <button
           type="button"
           onClick={handlePrev}
-          title="Mês Anterior"
-          className="p-1 rounded-lg hover:bg-slate-200 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+          aria-label="Mês anterior"
+          className={`${h} w-7 inline-flex items-center justify-center text-slate-400 hover:text-slate-800 rounded-l-md`}
         >
           <ChevronLeft className="w-4 h-4" />
         </button>
-
-        {/* Simple Month Select */}
-        <select
-          value={isAll ? 'ALL' : currentMonth}
-          onChange={(e) => handleMonthChange(e.target.value)}
-          className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-blue-500 cursor-pointer"
-        >
+        <select aria-label="Mês" value={isAll ? 'ALL' : currentMonth} onChange={(e) => handleMonthChange(e.target.value)} className={sel}>
           {allowAllMonths && <option value="ALL">{labelAllMonths}</option>}
           {MONTH_NAMES.map((m) => (
             <option key={m.value} value={m.value}>
@@ -121,14 +118,8 @@ export const MonthPickerFilter: React.FC<MonthPickerFilterProps> = ({
             </option>
           ))}
         </select>
-
-        {/* Simple Year Select */}
         {!isAll && (
-          <select
-            value={currentYear}
-            onChange={(e) => handleYearChange(e.target.value)}
-            className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-blue-500 cursor-pointer"
-          >
+          <select aria-label="Ano" value={currentYear} onChange={(e) => handleYearChange(e.target.value)} className={`${sel} text-slate-500`}>
             {years.map((y) => (
               <option key={y} value={y}>
                 {y}
@@ -136,97 +127,20 @@ export const MonthPickerFilter: React.FC<MonthPickerFilterProps> = ({
             ))}
           </select>
         )}
-
         <button
           type="button"
           onClick={handleNext}
-          title="Próximo Mês"
-          className="p-1 rounded-lg hover:bg-slate-200 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+          aria-label="Próximo mês"
+          className={`${h} w-7 inline-flex items-center justify-center text-slate-400 hover:text-slate-800 rounded-r-md`}
         >
           <ChevronRight className="w-4 h-4" />
         </button>
       </div>
-    );
-  }
-
-  return (
-    <div
-      className={`inline-flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1.5 shadow-xs hover:border-slate-300 transition-all ${className}`}
-    >
-      {/* Previous Button */}
-      <button
-        type="button"
-        onClick={handlePrev}
-        title="Mês Anterior"
-        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
-      >
-        <ChevronLeft className="w-4 h-4" />
-      </button>
-
-      {/* Month Dropdown */}
-      <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/90 rounded-lg px-2.5 py-1">
-        <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider hidden sm:inline">
-          Mês:
-        </span>
-        <select
-          value={isAll ? 'ALL' : currentMonth}
-          onChange={(e) => handleMonthChange(e.target.value)}
-          className="bg-transparent text-xs font-bold text-slate-800 outline-none cursor-pointer py-0.5"
-        >
-          {allowAllMonths && <option value="ALL">★ {labelAllMonths}</option>}
-          {MONTH_NAMES.map((m) => (
-            <option key={m.value} value={m.value}>
-              {m.label}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* Year Dropdown */}
-      {!isAll && (
-        <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/90 rounded-lg px-2.5 py-1">
-          <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider hidden sm:inline">
-            Ano:
-          </span>
-          <select
-            value={currentYear}
-            onChange={(e) => handleYearChange(e.target.value)}
-            className="bg-transparent text-xs font-bold text-slate-800 outline-none cursor-pointer py-0.5"
-          >
-            {years.map((y) => (
-              <option key={y} value={y}>
-                {y}
-              </option>
-            ))}
-          </select>
-        </div>
+      {!isAll && selectedMonth !== todayMonth && (
+        <button type="button" onClick={handleCurrentMonth} className={`${h} px-2 text-[13px] text-slate-500 hover:text-slate-900`}>
+          Hoje
+        </button>
       )}
-
-      {/* Next Button */}
-      <button
-        type="button"
-        onClick={handleNext}
-        title="Próximo Mês"
-        className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
-      >
-        <ChevronRight className="w-4 h-4" />
-      </button>
-
-      {/* Atalho para voltar ao mês atual */}
-      {/* Sempre renderizado (invisível no mês atual) para o layout não "pular" ao trocar de mês */}
-      <button
-        type="button"
-        onClick={handleCurrentMonth}
-        title={`Voltar para o mês atual (${formatShortMonth(todayMonth)})`}
-        aria-hidden={selectedMonth === todayMonth}
-        tabIndex={selectedMonth === todayMonth ? -1 : 0}
-        className={`hidden sm:inline-flex px-2.5 py-1 text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition-colors cursor-pointer shrink-0 ${
-          selectedMonth === todayMonth ? 'invisible pointer-events-none' : ''
-        }`}
-      >
-        Mês atual
-      </button>
     </div>
   );
 };
