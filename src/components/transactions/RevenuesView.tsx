@@ -1,3 +1,4 @@
+import { StatusPill } from '../common/StatusPill';
 import React, { useState, useEffect } from 'react';
 import {
   TrendingUp,
@@ -131,38 +132,11 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
 
   const getStatusBadge = (status: string) => {
     const s = normalizeTransactionStatus(status);
-    switch (s) {
-      case 'received':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            <CheckCircle2 className="w-3 h-3" /> Recebido
-          </span>
-        );
-      case 'pending':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
-            <Clock className="w-3 h-3" /> Pendente
-          </span>
-        );
-      case 'overdue':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 animate-pulse">
-            <AlertCircle className="w-3 h-3" /> Atrasado
-          </span>
-        );
-      case 'cancelled':
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-            <XCircle className="w-3 h-3" /> Cancelado
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-            {status}
-          </span>
-        );
-    }
+    if (s === 'received') return <StatusPill tone="done" label="Recebido" />;
+    if (s === 'pending') return <StatusPill tone="pending" label="Pendente" />;
+    if (s === 'overdue') return <StatusPill tone="overdue" label="Atrasado" />;
+    if (s === 'cancelled') return <StatusPill tone="muted" label="Cancelado" />;
+    return <StatusPill tone="muted" label={status} />;
   };
 
   return (
@@ -181,72 +155,20 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
         </div>
       )}
 
-      {/* Header Banner */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-blue-600 font-heading">
-                Gestão de Vendas & Entradas
-              </span>
-            </div>
-            <h2 className="text-xl font-bold text-slate-800 mt-1 font-heading tracking-tight">
-              Receitas & Contratos Operacionais
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Lançamento com cálculo automático de deduções fiscais, comissões e apuração de receita líquida
-            </p>
-          </div>
-
-          <button
-            id="btn-add-new-revenue"
-            onClick={onOpenNewRevenueModal}
-            className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold font-heading shadow-sm transition-all self-start md:self-auto cursor-pointer"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            <span>Nova Receita</span>
-          </button>
-        </div>
-
-        {/* Stats Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100">
-          <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Receita Bruta Total</div>
-            <div className="text-lg font-bold text-slate-800 font-heading mt-0.5">
-              {formatCurrency(totalGross)}
-            </div>
-          </div>
-          <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Deduções Fiscais/Comissões</div>
-            <div className={`text-lg font-bold font-heading mt-0.5 ${totalDeductions > 0 ? 'text-rose-600' : 'text-slate-800'}`}>
-              {totalDeductions > 0 ? `-${formatCurrency(totalDeductions)}` : formatCurrency(0)}
-            </div>
-          </div>
-          <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Receita Líquida (DRE)</div>
-            <div className={`text-lg font-bold font-heading mt-0.5 ${totalNet < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-              {formatCurrency(totalNet)}
-            </div>
-          </div>
-          <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Recebido / Em Aberto</div>
-            <div className="text-xs font-bold text-slate-700 font-mono mt-1">
-              <span className="text-emerald-600">{formatCurrency(totalReceived)}</span> /{' '}
-              <span className="text-amber-600">{formatCurrency(totalPending)}</span>
-            </div>
-          </div>
-        </div>
-
+      {/* Barra de ferramentas: filtros e uma ação primária */}
+      <div className="space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+          <div className="flex-1 min-w-0">
         {/* Search & Filter Bar */}
-        <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
-          <div className="relative flex-1 w-full">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+          <div className="relative flex-1 w-full lg:max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               placeholder="Buscar por descrição, cliente ou produto..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-blue-500 focus:bg-white transition-colors"
+              className="w-full h-9 pl-9 pr-3 bg-white border border-slate-200 rounded-md text-[13px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-slate-400"
             />
           </div>
 
@@ -264,7 +186,7 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 outline-none cursor-pointer"
+              className="h-9 bg-white border border-slate-200 rounded-md px-2.5 text-[13px] text-slate-700 outline-none cursor-pointer hover:border-slate-300"
             >
               <option value="ALL">Todos os Status</option>
               <option value="received">Recebido</option>
@@ -276,7 +198,7 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
             <select
               value={costCenterFilter}
               onChange={(e) => setCostCenterFilter(e.target.value)}
-              className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-700 outline-none cursor-pointer"
+              className="h-9 bg-white border border-slate-200 rounded-md px-2.5 text-[13px] text-slate-700 outline-none cursor-pointer hover:border-slate-300"
             >
               <option value="ALL">Todos os Centros</option>
               {costCenters.map((cc) => (
@@ -287,14 +209,35 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
             </select>
           </div>
         </div>
+          </div>
+          <button
+            id="btn-add-new-revenue"
+            onClick={onOpenNewRevenueModal}
+            className="h-9 px-3 inline-flex items-center justify-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[13px] font-medium shrink-0"
+          >
+            <Plus className="w-4 h-4" strokeWidth={2.25} />
+            Nova receita
+          </button>
+        </div>
+        <p className="text-[13px] text-slate-500">
+          Bruto <span className="text-slate-900 font-medium tabular">{formatCurrency(totalGross)}</span>
+          <span className="mx-2 text-slate-300">·</span>
+          Deduções <span className="text-slate-900 font-medium tabular">{formatCurrency(totalDeductions)}</span>
+          <span className="mx-2 text-slate-300">·</span>
+          Líquido <span className="text-slate-900 font-medium tabular">{formatCurrency(totalNet)}</span>
+          <span className="mx-2 text-slate-300">·</span>
+          Recebido <span className="text-slate-900 font-medium tabular">{formatCurrency(totalReceived)}</span>
+          <span className="mx-2 text-slate-300">·</span>
+          Em aberto <span className="text-slate-900 font-medium tabular">{formatCurrency(totalPending)}</span>
+        </p>
       </div>
 
       {/* Revenues Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600 font-heading uppercase tracking-wider">
+              <tr className="border-b border-slate-200 text-[12px] font-medium text-slate-500">
                 <th className="py-3 px-4">Descrição & Cliente</th>
                 <th className="py-3 px-4">Produto & Centro</th>
                 <th className="py-3 px-4">Competência / Venc.</th>
@@ -330,7 +273,7 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
                   return (
                     <tr
                       key={rev.id}
-                      className="border-b border-slate-100 hover:bg-slate-50/80 text-xs transition-colors"
+                      className="group border-b border-slate-100 hover:bg-slate-50 text-[13px]"
                     >
                       {/* Descrição & Cliente */}
                       <td className="py-3 px-4">
@@ -347,7 +290,7 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
                             </button>
                           )}
                         </div>
-                        <div className="text-[11px] text-blue-600 flex items-center gap-1 mt-0.5">
+                        <div className="text-[12px] text-slate-500 flex items-center gap-1 mt-0.5">
                           <Building2 className="w-3 h-3 text-slate-400" />
                           <span>{client ? client.name : 'Cliente Avulso'}</span>
                         </div>
@@ -384,10 +327,10 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
                       <td className="py-3 px-4 text-right font-mono font-medium text-slate-700">
                         {formatCurrency(rev.gross_amount)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-rose-600">
+                      <td className="py-3 px-4 text-right font-mono text-slate-500 whitespace-nowrap">
                         {totalDed > 0 ? `-${formatCurrency(totalDed)}` : 'R$ 0,00'}
                       </td>
-                      <td className={`py-3 px-4 text-right font-mono font-bold ${rev.net_amount < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                      <td className={`py-3 px-4 text-right font-mono font-bold ${rev.net_amount < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
                         {formatCurrency(rev.net_amount)}
                       </td>
 
@@ -403,7 +346,7 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
                             <button
                               title="Marcar como Recebido"
                               onClick={() => handleMarkAsReceivedSafe(rev.id)}
-                              className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-md text-emerald-600 hover:bg-emerald-50 cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                             </button>
@@ -411,14 +354,14 @@ export const RevenuesView: React.FC<RevenuesViewProps> = ({
                           <button
                             title="Editar Receita"
                             onClick={() => onEditRevenue(rev)}
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-800 hover:bg-slate-200/60 cursor-pointer"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             title="Excluir"
                             onClick={() => setRevenueToDelete(rev)}
-                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 opacity-0 group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
