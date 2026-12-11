@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Users,
   Plus,
+  Upload,
   Search,
   Building2,
   Phone,
@@ -15,6 +16,8 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { Client, Revenue } from '../../types';
+import { ClientImportModal } from './ClientImportModal';
+import type { ImportClient } from '../../lib/clientImport';
 import { formatCurrency, formatPercent, getTodayISO } from '../../lib/utils';
 import { normalizeTransactionStatus } from '../../lib/financialEngine';
 import {
@@ -63,6 +66,7 @@ interface ClientsViewProps {
   onAddClient: (client: Omit<Client, 'id' | 'created_at'>) => void;
   onUpdateClient: (client: Client) => void;
   onDeleteClient: (id: string) => void;
+  onImportClients?: (clients: ImportClient[]) => Promise<number>;
 }
 
 export const ClientsView: React.FC<ClientsViewProps> = ({
@@ -71,7 +75,9 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   onAddClient,
   onUpdateClient,
   onDeleteClient,
+  onImportClients,
 }) => {
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
@@ -242,13 +248,24 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             </p>
           </div>
 
-          <button
-            onClick={() => handleOpenModal()}
-            className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold font-heading shadow-xs transition-all self-start md:self-auto"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            <span>Novo Cliente</span>
-          </button>
+          <div className="flex items-center gap-2 self-start md:self-auto">
+            {onImportClients && (
+              <button
+                onClick={() => setIsImportOpen(true)}
+                className="flex items-center gap-1.5 px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-xs font-bold font-heading transition-all"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Importar planilha</span>
+              </button>
+            )}
+            <button
+              onClick={() => handleOpenModal()}
+              className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold font-heading shadow-xs transition-all"
+            >
+              <Plus className="w-4 h-4 stroke-[3]" />
+              <span>Novo Cliente</span>
+            </button>
+          </div>
         </div>
 
         {/* Stats Strip */}
@@ -392,6 +409,10 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
             );
           })}
         </div>
+      )}
+
+      {isImportOpen && onImportClients && (
+        <ClientImportModal existing={clients} onClose={() => setIsImportOpen(false)} onImport={onImportClients} />
       )}
 
       {/* Modal Add/Edit Client */}

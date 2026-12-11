@@ -102,8 +102,8 @@ export const WhatsAppTab: React.FC<WhatsAppTabProps> = ({ companyId, companyName
           <p className="text-slate-500 mt-0.5">
             Vincule o seu número para consultar saldo, contas a pagar e a receber, gastos e lucro
             {companyName ? ` de ${companyName}` : ' desta empresa'} pelo WhatsApp e, se o seu perfil for Proprietário ou
-            Financeiro, lançar despesas e receitas por comprovante ou mensagem — sempre com a sua confirmação. Cada pessoa
-            vincula o próprio número.
+            Financeiro, lançar despesas e receitas por comprovante ou mensagem — sempre com a sua confirmação — e receber
+            todo dia às 8h o aviso das contas atrasadas ou vencendo. Cada pessoa vincula o próprio número.
           </p>
         </div>
       </div>
