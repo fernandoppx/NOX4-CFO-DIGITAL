@@ -69,6 +69,13 @@ interface ClientsViewProps {
   onImportClients?: (clients: ImportClient[]) => Promise<number>;
 }
 
+const STATUS_VIEW: Record<string, { label: string; dot: string }> = {
+  active: { label: 'Ativo', dot: 'bg-emerald-500' },
+  prospect: { label: 'Prospect', dot: 'bg-blue-400' },
+  churned: { label: 'Cancelado', dot: 'bg-slate-300' },
+  inactive: { label: 'Inativo', dot: 'bg-slate-300' },
+};
+
 export const ClientsView: React.FC<ClientsViewProps> = ({
   clients,
   revenues,
@@ -78,6 +85,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
   onImportClients,
 }) => {
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'prospect' | 'churned'>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
@@ -203,15 +211,24 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     }
   };
 
-  const filteredClients = clients.filter(
-    (c) =>
-      c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (c.email && c.email.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const q = searchTerm.trim().toLowerCase();
+  const qDigits = q.replace(/\D/g, '');
+  const filteredClients = clients
+    .filter((c) => statusFilter === 'all' || String(c.status).toLowerCase() === statusFilter)
+    .filter(
+      (c) =>
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        (c.email && c.email.toLowerCase().includes(q)) ||
+        (qDigits.length >= 3 && (c.document || '').replace(/\D/g, '').includes(qDigits))
+    )
+    .sort((x, y) => x.name.localeCompare(y.name, 'pt-BR'));
 
+  const isActive = (c: Client) => String(c.status).toLowerCase() === 'active';
   const totalMRR = clients
-    .filter((c) => c.status === 'active')
+    .filter(isActive)
     .reduce((sum, c) => sum + (c.mrr || 0), 0);
+  const activeCount = clients.filter(isActive).length;
 
   return (
     <div className="space-y-6 pb-12">
@@ -228,186 +245,166 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           </button>
         </div>
       )}
-      {/* Top Banner */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-blue-600 font-heading">
-                Gestão da Carteira
-              </span>
-              <span className="px-2.5 py-0.5 text-[10px] bg-blue-50 text-blue-700 border border-blue-200 rounded-full font-medium">
-                MRR, LTV & Lucratividade por Conta
-              </span>
-            </div>
-            <h2 className="text-xl font-bold text-slate-800 mt-1 font-heading tracking-tight">
-              Clientes & Contratos Recorrentes
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Controle de mensalidades, contratos ativos, churn e faturamento por parceiro
-            </p>
-          </div>
-
-          <div className="flex items-center gap-2 self-start md:self-auto">
-            {onImportClients && (
-              <button
-                onClick={() => setIsImportOpen(true)}
-                className="flex items-center gap-1.5 px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg text-xs font-bold font-heading transition-all"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Importar planilha</span>
-              </button>
-            )}
-            <button
-              onClick={() => handleOpenModal()}
-              className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold font-heading shadow-xs transition-all"
-            >
-              <Plus className="w-4 h-4 stroke-[3]" />
-              <span>Novo Cliente</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Stats Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-slate-100">
-          <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Clientes Ativos</div>
-            <div className="text-xl font-bold text-slate-800 font-heading mt-0.5">
-              {clients.filter((c) => c.status === 'active').length} / {clients.length}
-            </div>
-          </div>
-          <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">MRR Total da Carteira</div>
-            <div className="text-xl font-bold text-emerald-600 font-heading mt-0.5">
-              {formatCurrency(totalMRR)}
-            </div>
-          </div>
-          <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Ticket Médio por Cliente</div>
-            <div className="text-xl font-bold text-blue-600 font-heading mt-0.5">
-              {formatCurrency(
-                clients.filter((c) => c.status === 'active').length > 0
-                  ? totalMRR / clients.filter((c) => c.status === 'active').length
-                  : 0
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Search */}
-        <div className="relative">
+      {/* Barra de ferramentas: busca à esquerda, ações à direita (uma primária) */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Buscar por nome do cliente ou e-mail..."
+            placeholder="Buscar por nome, e-mail ou documento"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-blue-500 focus:bg-white transition-colors"
+            className="w-full h-9 pl-9 pr-3 bg-white border border-slate-200 rounded-md text-[13px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-slate-400"
           />
+        </div>
+        <div className="inline-flex h-9 p-0.5 bg-slate-200/60 rounded-md text-[13px]" role="tablist" aria-label="Situação">
+          {(
+            [
+              ['all', 'Todos'],
+              ['active', 'Ativos'],
+              ['prospect', 'Prospects'],
+              ['churned', 'Cancelados'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === k}
+              onClick={() => setStatusFilter(k)}
+              className={`px-3 rounded ${statusFilter === k ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 sm:ml-auto">
+          {onImportClients && (
+            <button
+              onClick={() => setIsImportOpen(true)}
+              className="h-9 px-3 inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white text-[13px] text-slate-700 hover:border-slate-300"
+            >
+              <Upload className="w-4 h-4 text-slate-400" strokeWidth={1.75} />
+              Importar
+            </button>
+          )}
+          <button
+            onClick={() => handleOpenModal()}
+            className="h-9 px-3 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-[13px] font-medium"
+          >
+            <Plus className="w-4 h-4" strokeWidth={2.25} />
+            Novo cliente
+          </button>
         </div>
       </div>
 
-      {/* Clients Grid */}
-      {filteredClients.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center shadow-sm">
-          <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3">
-            <Users className="w-6 h-6" />
-          </div>
-          <h3 className="text-sm font-bold text-slate-800 font-heading">Nenhum cliente cadastrado</h3>
-          <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-            Cadastre seus clientes e contratos para vincular lançamentos de receitas e acompanhar a rentabilidade.
+      {/* Resumo da carteira em uma linha (sem três cartões competindo) */}
+      <p className="text-[13px] text-slate-500">
+        <span className="text-slate-900 font-medium tabular">{activeCount}</span> ativos de {clients.length}
+        <span className="mx-2 text-slate-300">·</span>
+        Mensalidades <span className="text-slate-900 font-medium tabular">{formatCurrency(totalMRR)}</span>
+        <span className="mx-2 text-slate-300">·</span>
+        Ticket médio <span className="text-slate-900 font-medium tabular">{formatCurrency(activeCount ? totalMRR / activeCount : 0)}</span>
+      </p>
+
+      {clients.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl px-6 py-14 text-center">
+          <Users className="w-6 h-6 text-slate-300 mx-auto" strokeWidth={1.5} />
+          <h3 className="mt-3 text-[15px] font-semibold text-slate-900">Nenhum cliente ainda</h3>
+          <p className="text-[13px] text-slate-500 mt-1 max-w-sm mx-auto">
+            Cadastre um por um ou importe a planilha que você já usa. Os clientes ligam as receitas à carteira.
           </p>
-          <button
-            onClick={() => handleOpenModal()}
-            className="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-xs transition-colors inline-flex items-center gap-1.5"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Cadastrar Primeiro Cliente</span>
-          </button>
+          <div className="mt-5 flex justify-center gap-2">
+            {onImportClients && (
+              <button
+                onClick={() => setIsImportOpen(true)}
+                className="h-9 px-3 rounded-md border border-slate-200 bg-white text-[13px] text-slate-700 hover:border-slate-300"
+              >
+                Importar planilha
+              </button>
+            )}
+            <button onClick={() => handleOpenModal()} className="h-9 px-3 rounded-md bg-slate-900 text-white text-[13px] font-medium">
+              Cadastrar cliente
+            </button>
+          </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredClients.map((client) => {
-            const clientRevenues = revenues.filter((r) => r.client_id === client.id);
-            const totalPaidRevenue = clientRevenues
-              .filter((r) => normalizeTransactionStatus(r.status) === 'received')
-              .reduce((sum, r) => sum + r.net_amount, 0);
-
-            return (
-              <div
-                key={client.id}
-                className="bg-white border border-slate-200 p-5 rounded-xl shadow-sm hover:border-slate-300 transition-all flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-800 font-heading">{client.name}</h3>
-                      {client.document && (
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          CNPJ/CPF: {client.document}
-                        </span>
-                      )}
-                    </div>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                        client.status === 'active'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-rose-50 text-rose-700 border border-rose-200'
-                      }`}
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px]">
+              <thead>
+                <tr className="border-b border-slate-200 text-left text-[12px] text-slate-500">
+                  <th className="px-5 h-10 font-medium">Cliente</th>
+                  <th className="px-3 h-10 font-medium hidden md:table-cell">Contato</th>
+                  <th className="px-3 h-10 font-medium">Situação</th>
+                  <th className="px-3 h-10 font-medium text-right">Mensalidade</th>
+                  <th className="px-3 h-10 font-medium text-right hidden lg:table-cell">Recebido</th>
+                  <th className="w-20" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredClients.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-10 text-center text-slate-500">
+                      Nenhum cliente encontrado.
+                    </td>
+                  </tr>
+                )}
+                {filteredClients.map((client) => {
+                  const totalPaidRevenue = revenues
+                    .filter((r) => r.client_id === client.id && normalizeTransactionStatus(r.status) === 'received')
+                    .reduce((sum, r) => sum + r.net_amount, 0);
+                  const st = STATUS_VIEW[String(client.status).toLowerCase()] || STATUS_VIEW.active;
+                  return (
+                    <tr
+                      key={client.id}
+                      onClick={() => handleOpenModal(client)}
+                      className="group cursor-pointer hover:bg-slate-50"
                     >
-                      {client.status === 'active' ? 'Ativo' : 'Cancelado'}
-                    </span>
-                  </div>
-
-                  <div className="mt-4 space-y-1.5 text-xs text-slate-500">
-                    {client.email && (
-                      <div className="flex items-center gap-1.5 truncate">
-                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="truncate">{client.email}</span>
-                      </div>
-                    )}
-                    {client.phone && (
-                      <div className="flex items-center gap-1.5">
-                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>{client.phone}</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <span className="text-[10px] text-slate-400 block uppercase">Mensalidade (MRR)</span>
-                      <span className="font-mono font-bold text-emerald-600">
-                        {formatCurrency(client.mrr || 0)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-slate-400 block uppercase">Faturado Histórico</span>
-                      <span className="font-mono font-semibold text-slate-800">
-                        {formatCurrency(totalPaidRevenue)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
-                  <button
-                    onClick={() => handleOpenModal(client)}
-                    className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer"
-                  >
-                    <Edit2 className="w-3 h-3 text-slate-500" /> Editar
-                  </button>
-                  <button
-                    onClick={() => setClientToDelete(client)}
-                    title="Excluir Cliente"
-                    className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+                      <td className="px-5 py-3">
+                        <p className="font-medium text-slate-900">{client.name}</p>
+                        {client.document && <p className="text-[12px] text-slate-400 tabular">{client.document}</p>}
+                      </td>
+                      <td className="px-3 py-3 hidden md:table-cell text-slate-600">
+                        <p className="truncate max-w-[220px]">{client.email || '—'}</p>
+                        {client.phone && <p className="text-[12px] text-slate-400 tabular">{client.phone}</p>}
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className="inline-flex items-center gap-1.5 text-slate-700">
+                          <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                          {st.label}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right tabular text-slate-900">{client.mrr ? formatCurrency(client.mrr) : '—'}</td>
+                      <td className="px-3 py-3 text-right tabular text-slate-500 hidden lg:table-cell">
+                        {totalPaidRevenue ? formatCurrency(totalPaidRevenue) : '—'}
+                      </td>
+                      <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex justify-end gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                          <button
+                            onClick={() => handleOpenModal(client)}
+                            title="Editar"
+                            aria-label={`Editar ${client.name}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-800 hover:bg-slate-200/60"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => setClientToDelete(client)}
+                            title="Excluir"
+                            aria-label={`Excluir ${client.name}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
