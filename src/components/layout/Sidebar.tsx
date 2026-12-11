@@ -88,21 +88,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onCloseMobile?.();
   };
   const navSections = [
-    ...(isSystemAdmin
-      ? [
-          {
-            title: 'SISTEMA GLOBAL',
-            items: [
-              {
-                id: 'admin_panel' as NavTab,
-                label: 'Painel System Admin',
-                icon: ShieldCheck,
-                badge: 'Global Root',
-              },
-            ],
-          },
-        ]
-      : []),
+    // O painel de administração fica fora do app: admin.nox4.com.br (projeto nox4-admin).
     {
       title: 'VISÃO GERAL',
       items: [
