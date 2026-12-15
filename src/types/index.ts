@@ -504,6 +504,12 @@ export interface FinancialIndicators {
   expenses_to_revenue_percent: number;
   costs_to_revenue_percent: number;
   cash_balance: number;
+  /** Regime de caixa: recebido no mês */
+  cash_in_month?: number;
+  /** Regime de caixa: pago no mês (sem movimentações de sócios) */
+  cash_out_month?: number;
+  /** Recebido − pago no mês */
+  cash_result_month?: number;
   accounts_receivable_total: number;
   accounts_payable_total: number;
   default_rate_percent: number;
