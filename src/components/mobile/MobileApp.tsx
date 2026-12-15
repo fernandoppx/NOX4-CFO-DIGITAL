@@ -417,8 +417,8 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
           </div>
         </div>
         <div className="flex flex-col gap-1.5">
-          <span className="text-sm text-[var(--m-head-muted)]">Saldo em caixa hoje</span>
-          <span className="font-heading text-[34px] leading-tight font-extrabold tracking-tight">{money(indicators.cash_balance)}</span>
+          <span className="text-sm text-[var(--m-head-muted)]">Resultado de caixa do mês</span>
+          <span className="font-heading text-[34px] leading-tight font-extrabold tracking-tight">{money(indicators.cash_result_month ?? 0)}</span>
           {isLoading && <span className="text-[13px] text-[var(--m-head-muted)]">Atualizando…</span>}
         </div>
       </header>
@@ -1034,7 +1034,7 @@ export const MobileApp: React.FC<MobileAppProps> = (props) => {
       titulo: 'Relatórios',
       itens: [
         { ic: <ChartColumn className={ic} />, nome: 'DRE do mês', sub: 'Receita, custos, despesas e lucro', onClick: () => go('dre') },
-        { ic: <TrendingUp className={ic} />, nome: 'Fluxo de caixa', sub: 'Saldo, entradas e saídas por período', onClick: () => go('fluxo') },
+        { ic: <TrendingUp className={ic} />, nome: 'Fluxo de caixa', sub: 'Entradas, saídas e resultado por período', onClick: () => go('fluxo') },
         { ic: <ChartPie className={ic} />, nome: 'Gastos por categoria', sub: 'Para onde foi o dinheiro no mês', onClick: () => { setGastoCat(null); go('gastos'); } },
       ],
     },
