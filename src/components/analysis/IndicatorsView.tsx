@@ -131,22 +131,15 @@ export const IndicatorsView: React.FC<IndicatorsViewProps> = ({
       ],
     },
     {
-      title: 'LIQUIDEZ, TESOURARIA & CICLO FINANCEIRO',
-      description: 'Solvência de curto prazo, prazos médios e fôlego de caixa',
+      title: 'CAIXA & CICLO FINANCEIRO',
+      description: 'Resultado de caixa, prazos médios e inadimplência',
       cards: [
         {
-          label: 'Runway de Caixa',
-          value: indicators.runway_months === null ? 'Sem queima' : `${indicators.runway_months.toFixed(1)} meses`,
-          subtext: `Saldo: ${formatCurrency(indicators.cash_balance)}`,
-          status:
-            indicators.runway_months === null
-              ? 'EXCELENTE'
-              : indicators.runway_months >= 6
-              ? 'EXCELENTE'
-              : indicators.runway_months >= 3
-              ? 'REGULAR'
-              : 'CRÍTICO',
-          explanation: 'Tempo em meses que a empresa sobrevive sem novas entradas de receita.',
+          label: 'Resultado de Caixa do Mês',
+          value: formatCurrency(indicators.cash_result_month ?? 0),
+          subtext: `Recebido ${formatCurrency(indicators.cash_in_month ?? 0)} − Pago ${formatCurrency(indicators.cash_out_month ?? 0)}`,
+          status: (indicators.cash_result_month ?? 0) >= 0 ? 'EXCELENTE' : 'CRÍTICO',
+          explanation: 'Quanto entrou menos quanto saiu de dinheiro no mês (regime de caixa).',
         },
         {
           label: 'Burn Rate Mensal',
