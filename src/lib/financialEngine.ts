@@ -926,6 +926,15 @@ export function calculateIndicators(
   const runway_months: number | null =
     netMonthlyBurn > 0 ? Math.max(0, cash_balance) / netMonthlyBurn : null;
 
+  // Resultado de caixa do mês (regime de caixa): recebido − pago no período, sem depender de saldo bancário.
+  const cash_in_month = revenues
+    .filter((r) => isReceivedStatus(r.status) && (getRevenueReceiptDate(r) || '').startsWith(currentDRE.period))
+    .reduce((sum, r) => sum + (Number(r.net_amount ?? r.gross_amount) || 0), 0);
+  const cash_out_month = expenses
+    .filter((e) => isPaidStatus(e.status) && !e.is_equity_movement && (getExpensePaymentDate(e) || '').startsWith(currentDRE.period))
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const cash_result_month = cash_in_month - cash_out_month;
+
   // Cost % distributions
   const payrollTotal = expenses
     .filter((e) => {
@@ -1002,10 +1011,8 @@ export function calculateIndicators(
   if (hasActivity) {
     let score = 50;
     score += Math.max(-25, Math.min(25, net_margin)); // margem líquida em pontos
-    if (runway_months === null) score += cash_balance > 0 ? 15 : 0;
-    else if (runway_months >= 6) score += 15;
-    else if (runway_months >= 3) score += 5;
-    else score -= 15;
+    // Fôlego de caixa medido pelo resultado de caixa do mês (sem saldo bancário / Open Finance).
+    if (cash_in_month > 0 || cash_out_month > 0) score += cash_result_month >= 0 ? 15 : -15;
     const defaultRate = accounts_receivable_total > 0 ? (overdueReceivables / accounts_receivable_total) * 100 : 0;
     score += defaultRate <= 5 ? 10 : defaultRate <= 15 ? 0 : -10;
     health_score = Math.round(Math.max(0, Math.min(100, score)));
@@ -1045,6 +1052,9 @@ export function calculateIndicators(
     expenses_to_revenue_percent,
     costs_to_revenue_percent,
     cash_balance,
+    cash_in_month,
+    cash_out_month,
+    cash_result_month,
     accounts_receivable_total,
     accounts_payable_total,
     default_rate_percent,
@@ -1252,16 +1262,13 @@ export function generateProactiveAlerts(
     });
   }
 
-  // 6. Alerta Crítico de Runway de Caixa
-  if (indicators.runway_months !== null && indicators.runway_months < 3 && indicators.burn_rate > 0) {
+  // 6. Resultado de caixa negativo no mês (saiu mais dinheiro do que entrou)
+  if ((indicators.cash_result_month ?? 0) < 0) {
     alerts.push({
-      id: 'alert_runway_critical',
+      id: 'alert_cash_result_negative',
       type: 'cash_risk',
-      title: 'Runway de Caixa Crítico',
-      content:
-        indicators.cash_balance <= 0
-          ? `O saldo de caixa está em R$ ${indicators.cash_balance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} e a empresa queima caixa no mês. Cadastre o saldo inicial das contas no Fluxo de Caixa se ele ainda não foi informado.`
-          : `O caixa atual suporta apenas ${indicators.runway_months.toFixed(1)} meses de operação no ritmo atual de queima líquida. Risco elevado de insolvência.`,
+      title: 'Saiu mais dinheiro do que entrou',
+      content: `No mês, os pagamentos superaram os recebimentos em R$ ${Math.abs(indicators.cash_result_month ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}. Confira os atrasos de clientes e as contas que podem ser adiadas.`,
       severity: 'CRÍTICO',
       badge: 'Caixa',
     });
@@ -1273,10 +1280,7 @@ export function generateProactiveAlerts(
       id: 'alert_growth_pos',
       type: 'growth',
       title: 'Expansão de Faturamento Positiva',
-      content:
-        indicators.runway_months === null
-          ? `Crescimento de +${indicators.mom_growth.toFixed(1)}% MoM em relação ao período anterior, sem queima de caixa no mês.`
-          : `Crescimento de +${indicators.mom_growth.toFixed(1)}% MoM em relação ao período anterior, mantendo runway de ${indicators.runway_months.toFixed(0)} meses.`,
+      content: `Crescimento de +${indicators.mom_growth.toFixed(1)}% MoM em relação ao período anterior.`,
       severity: 'INFO',
       badge: 'Desempenho',
     });

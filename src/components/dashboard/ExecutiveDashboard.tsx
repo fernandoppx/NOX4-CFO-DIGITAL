@@ -118,7 +118,6 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   // Cash flow projection data (last 3 and next 3)
   const cashFlowTimeline = cashFlowPeriods.map((p) => ({
     period: p.period_label,
-    saldo: p.closing_balance,
     entradas: p.operational_inflows,
     saidas: p.operational_outflows,
   }));
@@ -160,20 +159,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       isNeutral: !hasRevenue,
     },
     {
-      id: 'kpi-saldo-caixa',
-      title: 'Saldo Total em Caixa',
-      value: formatCurrency(indicators.cash_balance),
-      subtext:
-        indicators.runway_months === null
-          ? 'Sem queima no mês'
-          : `Runway: ${indicators.runway_months.toFixed(1).replace('.', ',')} meses`,
+      id: 'kpi-resultado-caixa',
+      title: 'Resultado de Caixa do Mês',
+      value: formatCurrency(indicators.cash_result_month ?? 0),
+      subtext: `Recebido ${formatCurrency(indicators.cash_in_month ?? 0)} − Pago ${formatCurrency(indicators.cash_out_month ?? 0)}`,
       icon: Wallet,
       color: 'text-cyan-400',
-      trend:
-        indicators.runway_months === null
-          ? 'Sem queima'
-          : `${indicators.runway_months.toFixed(1).replace('.', ',')}m runway`,
-      isPositive: indicators.runway_months === null ? indicators.cash_balance >= 0 : indicators.runway_months >= 6,
+      trend: (indicators.cash_result_month ?? 0) >= 0 ? 'Entrou mais' : 'Saiu mais',
+      isPositive: (indicators.cash_result_month ?? 0) >= 0,
     },
     {
       id: 'kpi-receber',
@@ -247,17 +240,17 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       </div>
 
       {/* Primeiros passos: aparece enquanto a empresa ainda não tem dados */}
-      {!hasMonthData && indicators.cash_balance === 0 && (
+      {!hasMonthData && (
         <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 sm:p-5">
           <h3 className="text-sm font-bold text-blue-900 font-heading">Primeiros passos para ativar o painel</h3>
           <p className="text-xs text-blue-800/80 mt-0.5">
-            Os indicadores ficam corretos a partir do momento em que o saldo inicial e os lançamentos estão cadastrados.
+            Os indicadores ficam corretos a partir do momento em que os lançamentos do mês estão cadastrados.
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3">
             {[
-              { n: 1, label: 'Cadastrar contas bancárias e saldo inicial', tab: 'cashflow' },
-              { n: 2, label: 'Cadastrar clientes e produtos/serviços', tab: 'clients' },
-              { n: 3, label: 'Lançar receitas e despesas do mês', tab: 'revenues' },
+              { n: 1, label: 'Cadastrar clientes e produtos/serviços', tab: 'clients' },
+              { n: 2, label: 'Lançar receitas do mês', tab: 'revenues' },
+              { n: 3, label: 'Lançar despesas e contas a pagar', tab: 'expenses' },
             ].map((step) => (
               <button
                 key={step.n}
@@ -410,13 +403,13 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 <div className="p-3 bg-white/10 rounded-lg border border-white/10">
                   <p className="text-cyan-300 font-bold mb-1 flex items-center gap-1.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-                    Liquidez & Runway
+                    Resultado de Caixa
                   </p>
                   <p className="text-slate-200">
-                    Saldo disponível de {formatCurrency(indicators.cash_balance)}.{' '}
-                    {indicators.runway_months === null
-                      ? 'A empresa não está queimando caixa neste mês.'
-                      : `Runway operacional estimado em ${indicators.runway_months.toFixed(1).replace('.', ',')} meses.`}
+                    Recebido {formatCurrency(indicators.cash_in_month ?? 0)} e pago {formatCurrency(indicators.cash_out_month ?? 0)} no mês.{' '}
+                    {(indicators.cash_result_month ?? 0) >= 0
+                      ? 'Entrou mais dinheiro do que saiu.'
+                      : `Saiu ${formatCurrency(Math.abs(indicators.cash_result_month ?? 0))} a mais do que entrou.`}
                   </p>
                 </div>
               </div>
@@ -608,10 +601,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-sm font-bold text-slate-800 font-heading">
-                Fluxo de Caixa & Projeção de Saldo
+                Fluxo de Caixa
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Saldo de caixa acumulado baseado em entradas e saídas
+                Entradas (recebido) e saídas (pago) por período
               </p>
             </div>
             <button
@@ -623,30 +616,25 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           </div>
 
           <div className="h-56 w-full">
-            {cashFlowTimeline.every((p) => !p.saldo && !p.entradas && !p.saidas) ? (
+            {cashFlowTimeline.every((p) => !p.entradas && !p.saidas) ? (
               <ChartEmptyState
-                message="Sem movimentação de caixa. Cadastre suas contas bancárias com o saldo inicial para projetar o saldo."
+                message="Sem movimentação de caixa. Marque receitas como recebidas e despesas como pagas para ver o fluxo."
                 actionLabel="Ir para Fluxo de Caixa"
                 onAction={() => onNavigateToTab('cashflow')}
               />
             ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={cashFlowTimeline} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorSaldo" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#2563eb" stopOpacity={0.25} />
-                    <stop offset="95%" stopColor="#2563eb" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
+              <BarChart data={cashFlowTimeline} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="period" stroke="#64748b" fontSize={11} interval="preserveStartEnd" tickMargin={6} padding={{ left: 8, right: 16 }} />
+                <XAxis dataKey="period" stroke="#64748b" fontSize={11} interval="preserveStartEnd" tickMargin={6} />
                 <YAxis stroke="#64748b" fontSize={11} width={78} tickFormatter={(v) => formatAxisCurrency(Number(v))} />
                 <Tooltip
                   contentStyle={{ backgroundColor: '#ffffff', borderColor: '#e2e8f0', color: '#0f172a', borderRadius: '8px', fontSize: '12px', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
                   formatter={(value: any) => [formatCurrency(Number(value)), '']}
                 />
-                <Area type="monotone" dataKey="saldo" stroke="#2563eb" strokeWidth={2.5} fillOpacity={1} fill="url(#colorSaldo)" name="Saldo Acumulado" />
-              </AreaChart>
+                <Bar dataKey="entradas" fill="#10b981" radius={[4, 4, 0, 0]} name="Entradas" />
+                <Bar dataKey="saidas" fill="#f43f5e" radius={[4, 4, 0, 0]} name="Saídas" />
+              </BarChart>
             </ResponsiveContainer>
             )}
           </div>
@@ -692,7 +680,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                       ? 'text-amber-600'
                       : 'text-rose-600'
                   }`}
-                  title="0 a 100: combina margem líquida, fôlego de caixa e inadimplência"
+                  title="0 a 100: combina margem líquida, resultado de caixa do mês e inadimplência"
                 >
                   {indicators.health_score === null || indicators.health_score === undefined ? '—' : indicators.health_score}
                 </p>

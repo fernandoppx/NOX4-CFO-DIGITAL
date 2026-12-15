@@ -122,7 +122,6 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
     label: p.period_label,
     entradas: p.operational_inflows,
     saidas: p.operational_outflows,
-    saldo: p.closing_balance,
     resultado: p.net_period_change,
   }));
 
@@ -134,17 +133,17 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-blue-600 font-heading">
-                Gestão de Tesouraria & Liquidez
+                Gestão de Caixa
               </span>
               <span className="px-2.5 py-0.5 text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full font-semibold">
                 Regime de Caixa
               </span>
             </div>
             <h2 className="text-xl font-bold text-slate-800 mt-1 font-heading tracking-tight">
-              Fluxo de Caixa Operacional & Projeções
+              Fluxo de Caixa Operacional
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Acompanhamento de entradas e saídas efetivas e projeção de liquidez futura
+              Entradas e saídas efetivas do dinheiro, mês a mês
             </p>
           </div>
 
@@ -184,147 +183,38 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
         </div>
       </div>
 
-      {/* Saldo em caixa e contas bancárias */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm flex items-center justify-between">
-          <div>
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              Saldo em caixa hoje
-            </div>
-            <div className={`text-xl font-bold font-heading mt-1 ${totalBankBalance < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
-              {formatCurrency(totalBankBalance)}
-            </div>
-            <div className="text-[11px] text-slate-500 font-medium mt-0.5">
-              Saldo inicial {formatCurrency(totalOpening)} + recebido − pago até {formatDate(getTodayISO())}
-            </div>
+      {/* Resultado de caixa do período selecionado (sem saldo bancário) */}
+      {activePeriod && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm">
+            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Entradas ({activePeriod.period_label})</div>
+            <div className="text-xl font-bold font-heading mt-1 text-emerald-600">{formatCurrency(activePeriod.operational_inflows)}</div>
+            <div className="text-[11px] text-slate-500 font-medium mt-0.5">Receitas recebidas no período</div>
           </div>
-          <div className="p-2.5 rounded-xl bg-blue-50 text-blue-600 border border-blue-100">
-            <Wallet className="w-5 h-5" />
+          <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm">
+            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Saídas ({activePeriod.period_label})</div>
+            <div className="text-xl font-bold font-heading mt-1 text-rose-600">{formatCurrency(activePeriod.operational_outflows)}</div>
+            <div className="text-[11px] text-slate-500 font-medium mt-0.5">Despesas pagas no período</div>
+          </div>
+          <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm">
+            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Resultado de caixa</div>
+            <div className={`text-xl font-bold font-heading mt-1 ${activePeriod.net_operational < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+              {formatCurrency(activePeriod.net_operational)}
+            </div>
+            <div className="text-[11px] text-slate-500 font-medium mt-0.5">Entradas − saídas (sem movimentações de sócios)</div>
           </div>
         </div>
-
-        <div className="lg:col-span-2 bg-white border border-slate-200 p-4 rounded-xl shadow-sm space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-800 font-heading">Contas bancárias e saldo inicial</h3>
-              <p className="text-[11px] text-slate-500">
-                Informe quanto havia em cada conta antes do primeiro lançamento no sistema.
-              </p>
-            </div>
-            {canEdit && onAddBankAccount && !isAccFormOpen && (
-              <button
-                type="button"
-                onClick={openNewAccount}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" /> Adicionar conta
-              </button>
-            )}
-          </div>
-
-          {bankAccounts.length === 0 && !isAccFormOpen && (
-            <div className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
-              <Info className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>
-                Nenhuma conta cadastrada: o caixa começa em R$ 0,00. Cadastre suas contas com o saldo inicial para o saldo,
-                o runway e os alertas ficarem corretos.
-              </span>
-            </div>
-          )}
-
-          {isAccFormOpen && (
-            <form onSubmit={saveAccount} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs">
-              <div className="sm:col-span-1">
-                <label className="block font-semibold text-slate-700 mb-1">Nome da conta *</label>
-                <input
-                  required
-                  autoFocus
-                  placeholder="Ex: Itaú PJ"
-                  value={accForm.name}
-                  onChange={(e) => setAccForm({ ...accForm, name: e.target.value })}
-                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg outline-none focus:border-blue-500"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Banco</label>
-                <input
-                  placeholder="Ex: Itaú"
-                  value={accForm.bank}
-                  onChange={(e) => setAccForm({ ...accForm, bank: e.target.value })}
-                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg outline-none focus:border-blue-500"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Saldo inicial (R$)</label>
-                <input
-                  inputMode="decimal"
-                  placeholder="Ex: 25.000,00"
-                  value={accForm.opening_balance}
-                  onChange={(e) => setAccForm({ ...accForm, opening_balance: e.target.value })}
-                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg outline-none focus:border-blue-500 font-mono"
-                />
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  disabled={accSaving}
-                  className="flex-1 flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold disabled:opacity-60 cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5" /> {accSaving ? 'Salvando...' : 'Salvar'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsAccFormOpen(false)}
-                  aria-label="Cancelar"
-                  className="px-2 py-1.5 rounded-lg bg-slate-200 text-slate-700 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </form>
-          )}
-
-          {bankAccounts.length > 0 && (
-            <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg">
-              {bankAccounts.map((b) => (
-                <div key={b.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Building2 className="w-4 h-4 text-slate-400 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="font-semibold text-slate-800 truncate">{b.name}</div>
-                      {b.bank && <div className="text-[10px] text-slate-400 truncate">{b.bank}</div>}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[10px] text-slate-400 hidden sm:inline">Saldo inicial</span>
-                    <span className="font-mono font-semibold text-slate-700">{formatCurrency(b.opening_balance)}</span>
-                    {canEdit && onUpdateBankAccount && (
-                      <button type="button" onClick={() => openEditAccount(b)} aria-label={`Editar ${b.name}`} className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 cursor-pointer">
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                    {canEdit && onDeleteBankAccount && (
-                      <button type="button" onClick={() => removeAccount(b)} aria-label={`Excluir ${b.name}`} className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
+      )}
 
       {/* Cash Flow Main Chart: Inflows vs Outflows and Balance Line */}
       <div className="bg-white border border-slate-200 p-5 rounded-xl shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <div>
             <h3 className="text-sm font-bold text-slate-800 font-heading">
-              Movimentação de Caixa & Saldo Final
+              Movimentação de Caixa
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Entradas (Recebimentos), Saídas (Pagamentos) e Linha de Saldo Disponível
+              Entradas (recebimentos) e saídas (pagamentos)
             </p>
           </div>
           <div className="flex items-center gap-4 text-xs font-semibold">
@@ -374,12 +264,11 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600 font-heading uppercase tracking-wider">
                 <th className="py-3 px-4">Período</th>
-                <th className="py-3 px-4 text-right">Saldo Inicial</th>
                 <th className="py-3 px-4 text-right text-emerald-700">(+) Entradas Operacionais</th>
                 <th className="py-3 px-4 text-right text-rose-700">(-) Saídas Operacionais</th>
-                <th className="py-3 px-4 text-right">(=) Saldo Operacional</th>
+                <th className="py-3 px-4 text-right">(=) Resultado Operacional</th>
                 <th className="py-3 px-4 text-right">(+/-) Financiamentos/Sócios</th>
-                <th className="py-3 px-4 text-right">(=) Saldo Final</th>
+                <th className="py-3 px-4 text-right">(=) Resultado do Período</th>
               </tr>
             </thead>
             <tbody>
@@ -397,9 +286,6 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
                     <span className="w-2 h-2 rounded-full bg-blue-500" />
                     <span>{p.period_label}</span>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono text-slate-500">
-                    {formatCurrency(p.opening_balance)}
-                  </td>
                   <td className="py-3 px-4 text-right font-mono text-emerald-600 font-semibold">
                     {formatCurrency(p.operational_inflows)}
                   </td>
@@ -414,8 +300,8 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
                   <td className="py-3 px-4 text-right font-mono text-slate-500">
                     {p.financing_flows !== 0 ? formatCurrency(p.financing_flows) : '-'}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                    {formatCurrency(p.closing_balance)}
+                  <td className={`py-3 px-4 text-right font-mono font-bold ${p.net_period_change >= 0 ? 'text-slate-900' : 'text-rose-700'}`}>
+                    {formatCurrency(p.net_period_change)}
                   </td>
                 </tr>
               ))}

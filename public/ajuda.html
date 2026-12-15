@@ -96,7 +96,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
 <h2 class="t">Treinamentos</h2>
 <p class="s">Quatro trilhas curtas, na ordem em que você vai usar o sistema. Comece pela trilha 1.</p>
 <div class="trails"><article class="trail"><div class="trail-top"><span class="num">1</span><span class="dur">15 min de leitura</span></div>
-<h3>Primeiros passos</h3><p>Criar a conta, entender a tela e configurar contas bancárias, plano de contas e cadastros.</p><ol><li><a href="#a-primeiro-acesso">Primeiro acesso</a></li><li><a href="#a-configuracao-inicial-em-30-minutos">Configuração inicial em 30 minutos</a></li><li><a href="#a-dashboard-visao-executiva">Dashboard (Visão executiva)</a></li></ol></article><article class="trail"><div class="trail-top"><span class="num">2</span><span class="dur">20 min de leitura</span></div>
+<h3>Primeiros passos</h3><p>Criar a conta, entender a tela e configurar plano de contas e cadastros.</p><ol><li><a href="#a-primeiro-acesso">Primeiro acesso</a></li><li><a href="#a-configuracao-inicial-em-30-minutos">Configuração inicial em 30 minutos</a></li><li><a href="#a-dashboard-visao-executiva">Dashboard (Visão executiva)</a></li></ol></article><article class="trail"><div class="trail-top"><span class="num">2</span><span class="dur">20 min de leitura</span></div>
 <h3>Lançamentos do dia a dia</h3><p>Lançar receitas e despesas (também pelo Assistente com IA e pelo WhatsApp), dar baixa em recebimentos e pagamentos e importar a planilha.</p><ol><li><a href="#a-assistente-de-lancamentos">Assistente de Lançamentos com IA</a></li><li><a href="#a-assistente-whatsapp">Assistente no WhatsApp</a></li><li><a href="#a-receitas">Receitas</a></li><li><a href="#a-despesas">Despesas</a></li><li><a href="#a-contas-a-receber-e-contas-a-pagar">Contas a Receber e Contas a Pagar</a></li><li><a href="#a-configuracoes">Configurações</a></li></ol></article><article class="trail"><div class="trail-top"><span class="num">3</span><span class="dur">20 min de leitura</span></div>
 <h3>Ler os números</h3><p>Entender a DRE, o fluxo de caixa e o que cada indicador diz sobre a empresa.</p><ol><li><a href="#a-dre-gerencial">DRE Gerencial</a></li><li><a href="#a-fluxo-de-caixa">Fluxo de Caixa</a></li><li><a href="#a-glossario">Glossário</a></li></ol></article><article class="trail"><div class="trail-top"><span class="num">4</span><span class="dur">15 min de leitura</span></div>
 <h3>Gestão avançada</h3><p>Clientes (com importação por planilha), centros de resultado, orçamento, sócios e pró-labore, equipe e permissões.</p><ol><li><a href="#a-clientes-produtos-e-centros-de-resultado">Clientes, Produtos e Centros de Resultado</a></li><li><a href="#a-orcamento">Orçamento</a></li><li><a href="#a-socios-patrimonio">Sócios &amp; Patrimônio</a></li><li><a href="#a-equipe-e-permissoes">Equipe e permissões</a></li></ol></article></div>
@@ -270,9 +270,9 @@ o painel</strong>. Siga esta ordem:</p>
 </thead>
 <tbody>
 <tr class="odd">
-<td>1. Contas bancárias e saldo inicial</td>
-<td>Fluxo de Caixa</td>
-<td>É a base do saldo em caixa e do runway</td>
+<td>1. Lançar receitas e despesas do mês</td>
+<td>Receitas / Despesas</td>
+<td>É a base da DRE e do resultado de caixa</td>
 </tr>
 <tr class="even">
 <td>2. Revisar o plano de contas</td>
@@ -321,8 +321,8 @@ que lucrava.</p>
 diretos dos serviços/produtos.</li>
 <li><strong>Lucro Líquido:</strong> o que sobra depois de todas as
 despesas.</li>
-<li><strong>Saldo Total em Caixa:</strong> soma dos saldos das contas
-bancárias.</li>
+<li><strong>Resultado de Caixa do Mês:</strong> quanto foi recebido
+menos quanto foi pago no mês.</li>
 <li><strong>Contas a Receber / Contas a Pagar:</strong> valores em
 aberto.</li>
 <li><strong>DRE resumida:</strong> Receita Bruta, Deduções, Receita
@@ -720,19 +720,8 @@ em Contas a Pagar o que vence na semana.</p>
 <h2>9. Fluxo de Caixa</h2>
 <p>Menu <strong>Financeiro &gt; Fluxo de Caixa</strong>. Mostra o
 dinheiro que efetivamente entrou e saiu.</p>
-<section id="a-contas-bancarias-e-saldo-inicial" class="level2">
-<h3>9.1 Contas bancárias e saldo inicial</h3>
-<p>Antes de tudo, cadastre as contas em <strong>Contas bancárias e saldo
-inicial</strong>:</p>
-<ul>
-<li><strong>Nome da conta</strong> * (ex.: Itaú PJ),
-<strong>Banco</strong> e <strong>Saldo inicial (R$)</strong> — o saldo
-do dia em que você começou a usar o NOX4.</li>
-</ul>
-<p>Sem esse passo, o saldo em caixa e o runway ficam errados.</p>
-</section>
 <section id="a-como-ler-o-fluxo" class="level2">
-<h3>9.2 Como ler o fluxo</h3>
+<h3>9.1 Como ler o fluxo</h3>
 <div class="tbl"><table>
 <colgroup>
 <col style="width: 50%" />
@@ -745,10 +734,6 @@ do dia em que você começou a usar o NOX4.</li>
 </tr>
 </thead>
 <tbody>
-<tr class="odd">
-<td>Saldo Inicial</td>
-<td>Dinheiro em conta no começo do período</td>
-</tr>
 <tr class="even">
 <td>(+) Entradas Operacionais</td>
 <td>Receitas recebidas</td>
@@ -758,7 +743,7 @@ do dia em que você começou a usar o NOX4.</li>
 <td>Despesas pagas</td>
 </tr>
 <tr class="even">
-<td>(=) Saldo Operacional</td>
+<td>(=) Resultado Operacional</td>
 <td>Quanto a operação gerou ou consumiu de caixa</td>
 </tr>
 <tr class="odd">
@@ -766,12 +751,12 @@ do dia em que você começou a usar o NOX4.</li>
 <td>Aportes, empréstimos e distribuição de lucros</td>
 </tr>
 <tr class="even">
-<td>(=) Saldo Final</td>
-<td>Dinheiro em conta no fim do período</td>
+<td>(=) Resultado do Período</td>
+<td>Tudo o que entrou menos tudo o que saiu no período</td>
 </tr>
 </tbody>
 </table></div>
-<p>Se o saldo operacional é negativo vários meses seguidos, a operação
+<p>Se o resultado operacional é negativo vários meses seguidos, a operação
 está consumindo caixa, mesmo que a DRE mostre lucro. Normalmente isso
 indica prazo de recebimento longo ou inadimplência.</p>
 </section>
@@ -1135,8 +1120,8 @@ cliente.</li>
 pagamento, em dias.</li>
 <li><strong>Inadimplência:</strong> parte do que deveria ter sido
 recebido e está atrasada.</li>
-<li><strong>Runway:</strong> quantos meses o caixa atual aguenta pagando
-as despesas no ritmo de hoje.</li>
+<li><strong>Resultado de caixa:</strong> recebido menos pago no mês
+(regime de caixa).</li>
 <li><strong>MoM (Month over Month):</strong> comparação com o mês
 anterior.</li>
 </ul>
