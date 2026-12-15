@@ -277,13 +277,12 @@ export const FluxoScreen: React.FC<{
   const [aberto, setAberto] = useState<string | null>(null);
   const entradas = periods.reduce((s, p) => s + Number(p.operational_inflows || 0), 0);
   const saidas = periods.reduce((s, p) => s + Number(p.operational_outflows || 0), 0);
-  const ativos = accounts.filter((a) => (a as BankAccount & { active?: boolean }).active !== false);
   return (
     <div className="pb-28">
       <ScreenHeader title="Fluxo de caixa" onBack={onBack}>
         <div className="flex flex-col gap-1">
-          <span className="text-[13px] text-[var(--m-head-muted)]">Saldo em caixa hoje</span>
-          <span className="font-heading text-[30px] leading-tight font-extrabold">{money(cashBalance)}</span>
+          <span className="text-[13px] text-[var(--m-head-muted)]">Resultado de caixa</span>
+          <span className="font-heading text-[30px] leading-tight font-extrabold">{money(entradas - saidas)}</span>
         </div>
         <div className="flex items-center justify-between gap-2 flex-wrap">
           {mode !== 'monthly' ? <MonthNav month={month} onChange={onMonth} /> : <span className="text-[13px] text-[var(--m-head-muted)]">Visão por mês</span>}
@@ -293,21 +292,6 @@ export const FluxoScreen: React.FC<{
           <div className="bg-[var(--m-head-2)] rounded-2xl px-3.5 py-3 flex flex-col"><span className="text-xs text-[var(--m-head-muted)]">Saídas</span><span className="font-heading text-lg font-extrabold text-red-300">{money(saidas)}</span></div>
         </div>
       </ScreenHeader>
-
-      {ativos.length > 0 && (
-        <section className="mt-4" aria-label="Contas bancárias">
-          <h2 className="mx-5 mb-2 text-[13px] font-bold text-[var(--m-muted)] uppercase tracking-wide">Contas</h2>
-          <div className="flex gap-3 overflow-x-auto px-4 pb-1">
-            {ativos.map((a) => (
-              <div key={a.id} className="m-card rounded-[18px] px-4 py-3 min-w-[160px] flex flex-col gap-0.5 shrink-0">
-                <span className="text-sm font-semibold truncate">{a.name}</span>
-                <span className="text-xs text-[var(--m-muted)] truncate">{a.bank || (a.account_type === 'cash' ? 'Dinheiro' : a.account_type === 'investment' ? 'Investimento' : 'Conta corrente')}</span>
-                <span className="font-heading text-base font-extrabold mt-1">{money(Number(a.current_balance || 0))}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       <div className="px-4 pt-4">
         <Chips<CashFlowMode> value={mode} onChange={onMode} label="Agrupar por" options={[['daily', 'Por dia'], ['weekly', 'Por semana'], ['monthly', 'Por mês']]} />
@@ -332,7 +316,7 @@ export const FluxoScreen: React.FC<{
                   <span className="grid grid-cols-3 gap-2 w-full text-xs">
                     <span className="flex flex-col"><span className="text-[var(--m-muted)]">Entradas</span><span className="font-bold" style={{ color: 'var(--m-pos)' }}>{money(Number(p.operational_inflows || 0))}</span></span>
                     <span className="flex flex-col"><span className="text-[var(--m-muted)]">Saídas</span><span className="font-bold" style={{ color: 'var(--m-neg)' }}>{money(Number(p.operational_outflows || 0))}</span></span>
-                    <span className="flex flex-col items-end"><span className="text-[var(--m-muted)]">Saldo final</span><span className="font-bold">{money(Number(p.closing_balance || 0))}</span></span>
+                    <span className="flex flex-col items-end"><span className="text-[var(--m-muted)]">Resultado</span><span className="font-bold" style={{ color: Number(p.net_period_change || 0) < 0 ? 'var(--m-neg)' : undefined }}>{money(Number(p.net_period_change || 0))}</span></span>
                   </span>
                 </button>
                 {open && (
