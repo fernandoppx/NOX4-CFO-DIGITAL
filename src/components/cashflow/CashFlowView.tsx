@@ -118,6 +118,19 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
     cashFlowPeriods[cashFlowPeriods.length - 1] ||
     cashFlowPeriods[0];
 
+  // Resumo dos cards: linha clicada na tabela ou, por padrão, o mês selecionado no filtro.
+  const summaryPeriods = selectedPeriodKey
+    ? cashFlowPeriods.filter((p) => p.period_key === selectedPeriodKey)
+    : cashFlowPeriods.filter((p) => p.period_key.startsWith(selectedMonth));
+  const summary = summaryPeriods.length
+    ? {
+        label: summaryPeriods.length === 1 ? summaryPeriods[0].period_label : `${selectedMonth.slice(5, 7)}/${selectedMonth.slice(0, 4)}`,
+        inflows: summaryPeriods.reduce((s, p) => s + (p.operational_inflows || 0), 0),
+        outflows: summaryPeriods.reduce((s, p) => s + (p.operational_outflows || 0), 0),
+        net: summaryPeriods.reduce((s, p) => s + (p.net_operational || 0), 0),
+      }
+    : null;
+
   const chartData = cashFlowPeriods.map((p) => ({
     label: p.period_label,
     entradas: p.operational_inflows,
@@ -184,22 +197,22 @@ export const CashFlowView: React.FC<CashFlowViewProps> = ({
       </div>
 
       {/* Resultado de caixa do período selecionado (sem saldo bancário) */}
-      {activePeriod && (
+      {summary && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Entradas ({activePeriod.period_label})</div>
-            <div className="text-xl font-bold font-heading mt-1 text-emerald-600">{formatCurrency(activePeriod.operational_inflows)}</div>
+            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Entradas ({summary.label})</div>
+            <div className="text-xl font-bold font-heading mt-1 text-emerald-600">{formatCurrency(summary.inflows)}</div>
             <div className="text-[11px] text-slate-500 font-medium mt-0.5">Receitas recebidas no período</div>
           </div>
           <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Saídas ({activePeriod.period_label})</div>
-            <div className="text-xl font-bold font-heading mt-1 text-rose-600">{formatCurrency(activePeriod.operational_outflows)}</div>
+            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Saídas ({summary.label})</div>
+            <div className="text-xl font-bold font-heading mt-1 text-rose-600">{formatCurrency(summary.outflows)}</div>
             <div className="text-[11px] text-slate-500 font-medium mt-0.5">Despesas pagas no período</div>
           </div>
           <div className="bg-white border border-slate-200 p-4 rounded-xl shadow-sm">
             <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Resultado de caixa</div>
-            <div className={`text-xl font-bold font-heading mt-1 ${activePeriod.net_operational < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
-              {formatCurrency(activePeriod.net_operational)}
+            <div className={`text-xl font-bold font-heading mt-1 ${summary.net < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+              {formatCurrency(summary.net)}
             </div>
             <div className="text-[11px] text-slate-500 font-medium mt-0.5">Entradas − saídas (sem movimentações de sócios)</div>
           </div>
